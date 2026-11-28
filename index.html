@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3a2e">
+<title>くまっぷ｜野生動物 出没・捕獲記録マップ</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐻</text></svg>">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ 認証画面 ============ -->
+<section id="authView" class="auth hidden">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-mark">🐻</div>
+      <div>
+        <h1>くまっぷ</h1>
+        <p>野生動物 出没・捕獲記録マップ</p>
+      </div>
+    </div>
+    <p class="ver-line"><span class="js-version"></span></p>
+
+    <!-- ログイン -->
+    <form id="loginForm" class="auth-pane" autocomplete="on">
+      <h2>ログイン</h2>
+      <label>メールアドレス<input type="email" name="email" required autocomplete="username"></label>
+      <label>パスワード
+        <span class="pw-wrap"><input type="password" name="password" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+      </label>
+      <button class="btn primary block" type="submit">ログイン</button>
+      <div class="auth-links">
+        <a href="#" data-auth="forgot">パスワードを忘れた場合</a>
+        <a href="#" data-auth="register">新規会員登録</a>
+      </div>
+    </form>
+
+    <!-- 新規登録 -->
+    <form id="registerForm" class="auth-pane hidden">
+      <h2>新規会員登録</h2>
+      <label>ニックネーム<input type="text" name="nickname" maxlength="30" required></label>
+      <label>メールアドレス<input type="email" name="email" required autocomplete="email"></label>
+      <div class="terms">
+        <h3>ご利用にあたって（必ずお読みください）</h3>
+        <div class="terms-body">
+          <h4>1. 注意事項</h4>
+          <p>本サービスは利用者が投稿した野生動物の目撃・痕跡・捕獲の情報を記録・共有するためのものです。情報の正確性・即時性は保証されません。野生動物を発見しても絶対に近づかず、緊急時は110番・自治体の担当窓口へ通報してください。撮影のために危険な行動をとらないでください。</p>
+          <h4>2. 免責事項</h4>
+          <p>本サービスの利用、または掲載情報に基づく行動によって生じたいかなる損害（人身事故・物損・逸失利益等を含む）についても、開発者・運営者は一切の責任を負いません。サービスは予告なく変更・停止することがあります。</p>
+          <h4>3. 自己責任の原則</h4>
+          <p>利用者は自らの判断と責任において本サービスを利用し、投稿内容（写真・位置情報を含む）についても自ら責任を負います。他者のプライバシーや権利を侵害する投稿は禁止します。捕獲行為は法令・許可に従って行ってください。</p>
+          <h4>4. 当事者間での問題解決</h4>
+          <p>利用者間または利用者と第三者との間で生じたトラブルは、当事者間で解決するものとし、開発者・運営者は一切関与せず、責任を負いません。</p>
+        </div>
+        <label class="check"><input type="checkbox" class="agree" name="notice">注意事項に同意します</label>
+        <label class="check"><input type="checkbox" class="agree" name="disclaimer">免責事項に同意します</label>
+        <label class="check"><input type="checkbox" class="agree" name="selfResponsibility">自己責任の原則に同意します</label>
+        <label class="check"><input type="checkbox" class="agree" name="betweenParties">当事者間での問題解決（開発者・運営者は一切の責任を負わない）に同意します</label>
+      </div>
+      <button class="btn primary block" type="submit" id="registerBtn" disabled>同意して登録する</button>
+      <div class="auth-links"><a href="#" data-auth="login">ログイン画面に戻る</a></div>
+    </form>
+
+    <!-- 仮パスワード表示 -->
+    <div id="tempPwPane" class="auth-pane hidden">
+      <h2>登録が完了しました</h2>
+      <p>仮パスワードを発行しました。<span id="tempMailNote"></span></p>
+      <div class="temp-pw"><code id="tempPwText"></code><button type="button" class="btn small" id="copyTempPw">コピー</button></div>
+      <p class="muted small">ユーザーID: <b id="tempUserId"></b>（家族・友人に公開相手として追加してもらう時に使います）</p>
+      <p class="muted small">このパスワードでログインすると、本パスワードへの変更画面が表示されます。</p>
+      <button class="btn primary block" data-auth="login">ログインへ進む</button>
+    </div>
+
+    <!-- パスワード再発行 -->
+    <form id="forgotForm" class="auth-pane hidden">
+      <h2>パスワードの再発行</h2>
+      <p class="muted small">登録メールアドレスに新しい仮パスワードを送信します。次回ログイン時にパスワード変更が必要です。</p>
+      <label>登録メールアドレス<input type="email" name="email" required></label>
+      <button class="btn primary block" type="submit">仮パスワードを送信</button>
+      <div class="auth-links"><a href="#" data-auth="login">ログイン画面に戻る</a></div>
+    </form>
+
+    <!-- 初回パスワード変更（強制） -->
+    <form id="forceChangeForm" class="auth-pane hidden">
+      <h2>パスワードの変更</h2>
+      <p class="notice">仮パスワードでログインしました。ご利用の前に本パスワードを設定してください。</p>
+      <label>現在の（仮）パスワード
+        <span class="pw-wrap"><input type="password" name="currentPassword" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+      </label>
+      <label>新しいパスワード（8文字以上・英字と数字を含む）
+        <span class="pw-wrap"><input type="password" name="newPassword" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+      </label>
+      <label>新しいパスワード（確認）
+        <span class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+      </label>
+      <button class="btn primary block" type="submit">変更して利用を開始</button>
+      <div class="auth-links"><a href="#" class="js-logout">ログアウト</a></div>
+    </form>
+
+    <div class="auth-foot">
+      <button class="btn ghost small" data-open="helpModal">📖 使い方</button>
+      <button class="btn ghost small" data-open="settingsModal">⚙ 接続設定</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ メイン画面 ============ -->
+<section id="appView" class="hidden">
+  <header class="topbar">
+    <div class="tb-brand"><span class="brand-mark sm">🐻</span><b>くまっぷ</b><span class="ver-badge js-version"></span></div>
+    <div class="tb-model" id="modelBadge" title="選択中のGeminiモデル"></div>
+    <nav class="tb-actions">
+      <button class="icon-btn" data-open="helpModal" title="使い方・ヘルプ">❓<span>使い方</span></button>
+      <button class="icon-btn" id="openMyPage" title="マイページ">📋<span>マイページ</span></button>
+      <button class="icon-btn" data-open="settingsModal" title="設定">⚙<span>設定</span></button>
+      <button class="icon-btn js-logout" title="ログアウト">🚪<span>ログアウト</span></button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <div id="map"></div>
+
+    <aside class="panel" id="sidePanel">
+      <button class="panel-handle" id="panelHandle" aria-label="一覧を開閉"><span></span></button>
+      <div class="panel-head">
+        <div class="filters">
+          <div class="seg" id="periodSeg">
+            <button data-period="7">1週間</button>
+            <button data-period="30" class="on">1か月</button>
+            <button data-period="90">3か月</button>
+            <button data-period="all">全期間</button>
+            <button data-period="custom">指定</button>
+          </div>
+          <div class="custom-range hidden" id="customRange">
+            <input type="date" id="fromDate"> 〜 <input type="date" id="toDate">
+          </div>
+          <div class="chips" id="typeChips"></div>
+          <div class="chips" id="animalChips"></div>
+        </div>
+        <div class="stat-line"><span id="countText">0件</span><button class="btn ghost small" id="reloadBtn">↻ 更新</button><button class="btn ghost small" id="ttsReportBtn">🔊 状況を聞く</button></div>
+      </div>
+      <ul class="rec-list" id="recList"></ul>
+    </aside>
+
+    <div class="fab-group">
+      <button class="fab gps" id="gpsAddBtn" title="現在地で記録">📍<span>現在地で記録</span></button>
+      <button class="fab" id="mapAddBtn" title="地図をタップして記録">＋<span>地図で記録</span></button>
+    </div>
+    <div class="map-hint hidden" id="mapHint">記録したい地点を地図上でタップしてください <button class="btn small" id="cancelPick">取消</button></div>
+  </main>
+
+  <footer class="footbar">
+    <span>くまっぷ <span class="js-version"></span></span>
+    <span id="keyStatus" class="key-status">APIキー: 未使用</span>
+    <span class="muted">緊急時は110番・自治体へ</span>
+  </footer>
+</section>
+
+<!-- ============ 記録フォーム ============ -->
+<div class="modal" id="recordModal" aria-hidden="true">
+  <div class="modal-box wide">
+    <div class="modal-head"><h2 id="recordModalTitle">記録を登録</h2><button class="x" data-close>×</button></div>
+    <form id="recordForm" class="modal-body form-grid">
+      <input type="hidden" name="recordId">
+      <fieldset class="full">
+        <legend>記録種別</legend>
+        <div class="radio-cards" id="typeRadios"></div>
+      </fieldset>
+      <label>野生動物の種類
+        <select name="animal" id="animalSelect"></select>
+      </label>
+      <label id="animalOtherWrap" class="hidden">その他（自由記述）<input type="text" name="animalOther" maxlength="50"></label>
+
+      <label>発生日<input type="date" name="date" required></label>
+      <label>時刻<input type="time" name="time"></label>
+
+      <div class="full loc-box">
+        <div class="loc-row">
+          <label>緯度<input type="number" name="lat" step="0.000001" required></label>
+          <label>経度<input type="number" name="lng" step="0.000001" required></label>
+          <button type="button" class="btn small" id="formGpsBtn">📍現在地</button>
+        </div>
+        <label>住所（自動取得・編集可）<input type="text" name="address" maxlength="200"></label>
+        <label>地点メモ<input type="text" name="placeMemo" maxlength="300" placeholder="例：〇〇橋の北側、畑の脇"></label>
+      </div>
+
+      <fieldset class="full capture-box hidden" id="captureBox">
+        <legend>捕獲情報</legend>
+        <div class="form-grid inner">
+          <label>捕獲日時<input type="datetime-local" name="cap_datetime"></label>
+          <label>個体サイズ（体長など）<input type="text" name="cap_size" placeholder="例：体長120cm"></label>
+          <label>推定体重<input type="text" name="cap_weight" placeholder="例：約60kg"></label>
+          <label>性別
+            <select name="cap_sex"><option value="">不明</option><option>オス</option><option>メス</option></select>
+          </label>
+          <label>処置状況
+            <select name="cap_treatment"><option value="">未選択</option><option>放獣</option><option>捕殺</option><option>移送</option><option>保護</option><option>調査中</option><option>その他</option></select>
+          </label>
+          <label>捕獲許可（番号など）<input type="text" name="cap_permit"></label>
+          <label class="full">担当区分<input type="text" name="cap_division" placeholder="例：〇〇町 有害鳥獣捕獲隊"></label>
+        </div>
+      </fieldset>
+
+      <div class="full">
+        <div class="label-row"><span>状況説明</span>
+          <span class="tools">
+            <button type="button" class="btn small mic" id="micBtn" data-target="description">🎙 音声入力</button>
+          </span>
+        </div>
+        <textarea name="description" rows="4" maxlength="3000" placeholder="見た様子、頭数、移動方向など"></textarea>
+        <p class="mic-status hidden" id="micStatus">● 聞き取り中…（停止ボタンを押すまで継続します）</p>
+      </div>
+
+      <div class="full">
+        <div class="label-row"><span>写真・動画</span><span class="muted small">画像は自動縮小／動画は<span class="js-vmax"></span>MBまで</span></div>
+        <input type="file" id="mediaInput" accept="image/*,video/*" multiple capture="environment" class="hidden">
+        <div class="media-actions">
+          <button type="button" class="btn small" id="pickMediaBtn">📷 撮影・選択</button>
+          <button type="button" class="btn small accent" id="aiAnalyzeBtn">✨ AIで状況説明を生成</button>
+        </div>
+        <div class="media-grid" id="mediaGrid"></div>
+        <div class="ai-box hidden" id="aiBox">
+          <div class="label-row"><span>AI解析結果</span><span class="tools"><button type="button" class="btn small" id="aiApplyBtn">状況説明に反映</button></span></div>
+          <textarea name="aiSummary" rows="4" maxlength="3000"></textarea>
+        </div>
+      </div>
+
+      <p class="full muted small">※新規記録は「非公開（自分のみ）」で保存されます。公開相手はマイページで設定できます。</p>
+      <div class="full modal-foot">
+        <button type="button" class="btn ghost" data-close>キャンセル</button>
+        <button type="submit" class="btn primary" id="saveRecordBtn">保存する</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ============ 記録詳細 ============ -->
+<div class="modal" id="detailModal" aria-hidden="true">
+  <div class="modal-box wide">
+    <div class="modal-head"><h2 id="detailTitle">記録詳細</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body" id="detailBody"></div>
+    <div class="modal-foot pad" id="detailFoot"></div>
+  </div>
+</div>
+
+<!-- ============ 共有 ============ -->
+<div class="modal" id="shareModal" aria-hidden="true">
+  <div class="modal-box">
+    <div class="modal-head"><h2>共有</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <p class="notice small" id="shareNotice"></p>
+      <textarea id="shareText" rows="6" readonly></textarea>
+      <div class="share-btns">
+        <a class="btn line" id="lineBtn" target="_blank" rel="noopener">LINEで送る</a>
+        <button class="btn" id="copyUrlBtn">URLをコピー</button>
+        <button class="btn" id="copyTextBtn">文章をコピー</button>
+        <button class="btn" id="webShareBtn">その他のアプリ</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 公開範囲編集 ============ -->
+<div class="modal" id="visModal" aria-hidden="true">
+  <div class="modal-box">
+    <div class="modal-head"><h2>公開範囲の設定</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <p class="small" id="visRecordLabel"></p>
+      <div class="seg two" id="visSeg">
+        <button data-vis="private">🔒 非公開（自分のみ）</button>
+        <button data-vis="shared">👥 指定会員に公開</button>
+      </div>
+      <div id="visShared">
+        <h4>公開する会員</h4>
+        <div class="tag-list" id="granteeTags"></div>
+        <div class="search-row">
+          <input type="text" id="userSearchInput" placeholder="ユーザーID または メールアドレス（完全一致）">
+          <button class="btn small" id="userSearchBtn">検索</button>
+        </div>
+        <div id="userSearchResult" class="small"></div>
+        <h4>グループから追加</h4>
+        <div class="chips" id="groupChips"></div>
+      </div>
+    </div>
+    <div class="modal-foot pad">
+      <button class="btn ghost" data-close>キャンセル</button>
+      <button class="btn primary" id="saveVisBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ マイページ ============ -->
+<div class="modal" id="myPageModal" aria-hidden="true">
+  <div class="modal-box xwide">
+    <div class="modal-head"><h2>マイページ（記録管理）</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="profile-row">
+        <div>
+          <div class="muted small">ユーザーID（公開相手に伝えるID）</div>
+          <div class="uid"><b id="myUserId"></b> <button class="btn small ghost" id="copyMyId">コピー</button></div>
+        </div>
+        <label class="inline">ニックネーム<input type="text" id="myNickname" maxlength="30"><button class="btn small" id="saveNickBtn">保存</button></label>
+      </div>
+      <div class="tabs" id="myTabs">
+        <button class="on" data-tab="myRecords">自分の記録</button>
+        <button data-tab="myGroups">家族・友人グループ</button>
+        <button data-tab="myPassword">パスワード変更</button>
+      </div>
+
+      <div class="tab-pane" id="myRecords">
+        <div class="bulk-row">
+          <span class="muted small">選択した記録に一括適用：</span>
+          <select id="bulkGroup"><option value="">グループを選択</option></select>
+          <button class="btn small" id="bulkShareBtn">選択を公開</button>
+          <button class="btn small ghost" id="bulkPrivateBtn">選択を非公開</button>
+        </div>
+        <div class="table-wrap">
+          <table class="my-table">
+            <thead><tr><th><input type="checkbox" id="checkAll"></th><th>日付</th><th>種別</th><th>動物</th><th>場所</th><th>公開</th><th>公開相手</th><th></th></tr></thead>
+            <tbody id="myTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-pane hidden" id="myGroups">
+        <p class="muted small">よく公開する相手をグループにしておくと、公開設定がワンクリックになります。</p>
+        <div id="groupList"></div>
+        <div class="group-edit">
+          <h4 id="groupEditTitle">新しいグループ</h4>
+          <input type="hidden" id="groupIdInput">
+          <label>グループ名<input type="text" id="groupNameInput" maxlength="30" placeholder="例：家族"></label>
+          <div class="tag-list" id="groupMemberTags"></div>
+          <div class="search-row">
+            <input type="text" id="groupSearchInput" placeholder="ユーザーID または メールアドレス">
+            <button class="btn small" id="groupSearchBtn">検索して追加</button>
+          </div>
+          <div id="groupSearchResult" class="small"></div>
+          <div class="modal-foot"><button class="btn ghost" id="groupResetBtn">クリア</button><button class="btn primary" id="saveGroupBtn">グループを保存</button></div>
+        </div>
+      </div>
+
+      <div class="tab-pane hidden" id="myPassword">
+        <form id="changePwForm" class="narrow">
+          <label>現在のパスワード
+            <span class="pw-wrap"><input type="password" name="currentPassword" required autocomplete="current-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+          </label>
+          <label>新しいパスワード
+            <span class="pw-wrap"><input type="password" name="newPassword" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+          </label>
+          <label>新しいパスワード（確認）
+            <span class="pw-wrap"><input type="password" name="newPassword2" required minlength="8" autocomplete="new-password"><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+          </label>
+          <button class="btn primary" type="submit">変更する</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 設定 ============ -->
+<div class="modal" id="settingsModal" aria-hidden="true">
+  <div class="modal-box wide">
+    <div class="modal-head"><h2>設定</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body settings">
+      <section>
+        <h3>接続先（GAS WebアプリURL）</h3>
+        <input type="url" id="gasUrlInput" placeholder="https://script.google.com/macros/s/.../exec">
+        <div class="row-btns"><button class="btn small" id="testGasBtn">接続テスト</button><span id="gasTestResult" class="small"></span></div>
+      </section>
+
+      <section>
+        <h3>Gemini APIキー（優先順位）</h3>
+        <p class="muted small">第1優先でエラー（クォータ超過・無効・レート制限）が出ると自動で第2→第3に切り替えます。キーはこの端末のブラウザ内にのみ保存され、AI利用時にGAS経由でGoogleへ送信されます。未入力の場合はGAS側のスクリプトプロパティのキーを使います。</p>
+        <label>第1優先
+          <span class="pw-wrap"><input type="password" class="api-key" data-idx="0" autocomplete="off" placeholder="AIza..."><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+        <label>第2優先
+          <span class="pw-wrap"><input type="password" class="api-key" data-idx="1" autocomplete="off"><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+        <label>第3優先
+          <span class="pw-wrap"><input type="password" class="api-key" data-idx="2" autocomplete="off"><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+        <div class="row-btns"><button class="btn small" id="testKeyBtn">キーをテスト</button><span id="keyTestResult" class="small"></span></div>
+      </section>
+
+      <section>
+        <h3>Geminiモデル</h3>
+        <div class="profile-cards" id="profileCards"></div>
+        <h4>思考レベル</h4>
+        <div class="seg" id="thinkingSeg">
+          <button data-thinking="low">低</button>
+          <button data-thinking="mid">中</button>
+          <button data-thinking="high">高</button>
+          <button data-thinking="custom">トークン指定</button>
+        </div>
+        <label class="hidden" id="budgetWrap">思考トークン予算（Gemini 2.5系のみ有効）<input type="number" id="budgetInput" min="128" max="32768" step="128" value="4096"></label>
+        <details>
+          <summary>詳細：モデルID上書き</summary>
+          <div class="form-grid">
+            <label>4 Hydrogen<input type="text" class="model-override" data-p="hydrogen"></label>
+            <label>4 Neon<input type="text" class="model-override" data-p="neon"></label>
+            <label>4 Carbon<input type="text" class="model-override" data-p="carbon"></label>
+            <label>TTSモデル<input type="text" id="ttsModelInput"></label>
+          </div>
+        </details>
+      </section>
+
+      <section>
+        <h3>音声読み上げ（Gemini TTS）</h3>
+        <label>声<select id="voiceSelect"></select></label>
+        <div class="row-btns"><button class="btn small" id="testTtsBtn">🔊 試聴</button></div>
+      </section>
+
+      <section class="about">
+        <h3>バージョン情報</h3>
+        <p>くまっぷ <b class="js-version"></b> ／ 選択中: <b id="aboutModel"></b></p>
+      </section>
+    </div>
+    <div class="modal-foot pad">
+      <button class="btn ghost" data-close>閉じる</button>
+      <button class="btn primary" id="saveSettingsBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 使い方 ============ -->
+<div class="modal" id="helpModal" aria-hidden="true">
+  <div class="modal-box wide">
+    <div class="modal-head"><h2>📖 くまっぷの使い方</h2><button class="x" data-close>×</button></div>
+    <div class="modal-body help">
+      <ol class="steps">
+        <li><h4>会員登録</h4><p>「新規会員登録」でニックネームとメールアドレスを入力し、4つの規約すべてにチェックすると登録ボタンが押せます。仮パスワードが画面とメールに届きます。</p></li>
+        <li><h4>初回ログインとパスワード変更</h4><p>仮パスワードでログインすると、本パスワードの設定画面が出ます（8文字以上・英字と数字）。忘れたときはログイン画面の「パスワードを忘れた場合」から再発行できます。パスワード欄の 👁 で入力内容を確認できます。</p></li>
+        <li><h4>記録する</h4><p>右下の <b>📍現在地で記録</b>（GPS）か <b>＋地図で記録</b>（地図をタップ）を押します。種別（目撃・痕跡・捕獲）、動物、日時を選び、写真や動画を添付します。<b>✨AIで状況説明を生成</b> を押すと、写真・動画からAIが説明文を作ります。<b>🎙音声入力</b> は停止ボタンを押すまで聞き続けるので、言葉の間が空いても大丈夫です。</p></li>
+        <li><h4>地図で見る・絞り込む</h4><p>⚠️目撃、🐾痕跡、🪤捕獲のアイコンで表示されます。上部のボタンで「1週間」「1か月」「3か月」「全期間」「指定期間」に絞り込めます。<b>🔊状況を聞く</b> で表示中の記録の要約をAIが読み上げます。</p></li>
+        <li><h4>公開範囲を決める</h4><p>記録は最初 <b>非公開（自分のみ）</b> です。<b>マイページ</b> の一覧で記録ごとに「公開」スイッチを切り替え、公開相手（ユーザーIDかメールアドレスで検索）を選びます。家族・友人を<b>グループ</b>にしておくと一括で設定できます。</p></li>
+        <li><h4>LINEで共有</h4><p>記録詳細の <b>共有</b> から「LINEで送る」を押すと、要約と記録へのリンクが送れます。リンクを開いた人はログインし、公開相手に入っていれば閲覧できます（相手を先に公開相手へ追加してください）。</p></li>
+        <li><h4>3Dで地形を見る</h4><p>記録詳細の <b>🌍 Google Earthで開く</b> で現地を3D表示、<b>🎬 Earth Studio書き出し</b> で空撮アニメ用のプロジェクトファイル（.esp互換JSON）を保存できます。マイページで複数記録を選ぶとルート（巡回）アニメになります。</p></li>
+        <li><h4>API・モデル設定</h4><p>⚙設定で接続先（GAS URL）、Gemini APIキー（第1〜第3優先・自動切替）、モデル（自動／日々の暮らし／詳細な分析／コードと複雑な作業）と思考レベルを選べます。フッターに今使ったキーの優先順位が表示されます。</p></li>
+      </ol>
+      <p class="warn">⚠ 野生動物を見かけても近づかないでください。人身被害の恐れがあるときは、すぐに110番や自治体へ通報してください。</p>
+    </div>
+  </div>
+</div>
+
+<!-- 読み上げバー -->
+<div class="tts-bar hidden" id="ttsBar">
+  <span id="ttsLabel">🔊 読み上げ中…</span>
+  <button class="btn small" id="ttsStopBtn">停止</button>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="loading hidden" id="loading"><div class="spinner"></div><p id="loadingText">処理中…</p></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
