@@ -37,6 +37,7 @@
         <a href="#" data-auth="forgot">パスワードを忘れた場合</a>
         <a href="#" data-auth="register">新規会員登録</a>
       </div>
+      <button type="button" class="btn ghost block" id="guestBtn">👀 ログインせずに一般公開の情報を見る</button>
     </form>
 
     <!-- 新規登録 -->
@@ -113,11 +114,13 @@
   <header class="topbar">
     <div class="tb-brand"><span class="brand-mark sm">🐻</span><b>くまっぷ</b><span class="ver-badge js-version"></span></div>
     <div class="tb-model" id="modelBadge" title="選択中のGeminiモデル"></div>
+    <span class="guest-badge hidden" id="guestBadge">👀 ゲスト閲覧中（一般公開のみ）</span>
     <nav class="tb-actions">
       <button class="icon-btn" data-open="helpModal" title="使い方・ヘルプ">❓<span>使い方</span></button>
-      <button class="icon-btn" id="openMyPage" title="マイページ">📋<span>マイページ</span></button>
+      <button class="icon-btn member-only" id="openMyPage" title="マイページ">📋<span>マイページ</span></button>
       <button class="icon-btn" data-open="settingsModal" title="設定">⚙<span>設定</span></button>
-      <button class="icon-btn js-logout" title="ログアウト">🚪<span>ログアウト</span></button>
+      <button class="icon-btn member-only js-logout" title="ログアウト">🚪<span>ログアウト</span></button>
+      <button class="icon-btn guest-only hidden" id="toLoginBtn" title="ログイン・新規登録">🔑<span>ログイン／登録</span></button>
     </nav>
   </header>
 
@@ -141,12 +144,12 @@
           <div class="chips" id="typeChips"></div>
           <div class="chips" id="animalChips"></div>
         </div>
-        <div class="stat-line"><span id="countText">0件</span><button class="btn ghost small" id="reloadBtn">↻ 更新</button><button class="btn ghost small" id="ttsReportBtn">🔊 状況を聞く</button></div>
+        <div class="stat-line"><span id="countText">0件</span><button class="btn ghost small" id="reloadBtn">↻ 更新</button><button class="btn ghost small member-only" id="ttsReportBtn">🔊 状況を聞く</button></div>
       </div>
       <ul class="rec-list" id="recList"></ul>
     </aside>
 
-    <div class="fab-group">
+    <div class="fab-group member-only">
       <button class="fab gps" id="gpsAddBtn" title="現在地で記録">📍<span>現在地で記録</span></button>
       <button class="fab" id="mapAddBtn" title="地図をタップして記録">＋<span>地図で記録</span></button>
     </div>
@@ -270,10 +273,13 @@
     <div class="modal-head"><h2>公開範囲の設定</h2><button class="x" data-close>×</button></div>
     <div class="modal-body">
       <p class="small" id="visRecordLabel"></p>
-      <div class="seg two" id="visSeg">
+      <div class="seg four" id="visSeg">
         <button data-vis="private">🔒 非公開（自分のみ）</button>
         <button data-vis="shared">👥 指定会員に公開</button>
+        <button data-vis="members">🪪 登録者全員に公開</button>
+        <button data-vis="public">🌍 全員に公開（未登録者含む）</button>
       </div>
+      <p class="vis-note small" id="visNote"></p>
       <div id="visShared">
         <h4>公開する会員</h4>
         <div class="tag-list" id="granteeTags"></div>
@@ -315,8 +321,13 @@
         <div class="bulk-row">
           <span class="muted small">選択した記録に一括適用：</span>
           <select id="bulkGroup"><option value="">グループを選択</option></select>
-          <button class="btn small" id="bulkShareBtn">選択を公開</button>
-          <button class="btn small ghost" id="bulkPrivateBtn">選択を非公開</button>
+          <button class="btn small" id="bulkShareBtn">グループに公開</button>
+          <select id="bulkVis">
+            <option value="private">🔒 非公開</option>
+            <option value="members">🪪 登録者全員</option>
+            <option value="public">🌍 全員（未登録者含む）</option>
+          </select>
+          <button class="btn small ghost" id="bulkVisBtn">公開範囲を一括変更</button>
         </div>
         <div class="table-wrap">
           <table class="my-table">
@@ -434,8 +445,9 @@
         <li><h4>初回ログインとパスワード変更</h4><p>仮パスワードでログインすると、本パスワードの設定画面が出ます（8文字以上・英字と数字）。忘れたときはログイン画面の「パスワードを忘れた場合」から再発行できます。パスワード欄の 👁 で入力内容を確認できます。</p></li>
         <li><h4>記録する</h4><p>右下の <b>📍現在地で記録</b>（GPS）か <b>＋地図で記録</b>（地図をタップ）を押します。種別（目撃・痕跡・捕獲）、動物、日時を選び、写真や動画を添付します。<b>✨AIで状況説明を生成</b> を押すと、写真・動画からAIが説明文を作ります。<b>🎙音声入力</b> は停止ボタンを押すまで聞き続けるので、言葉の間が空いても大丈夫です。</p></li>
         <li><h4>地図で見る・絞り込む</h4><p>⚠️目撃、🐾痕跡、🪤捕獲のアイコンで表示されます。上部のボタンで「1週間」「1か月」「3か月」「全期間」「指定期間」に絞り込めます。<b>🔊状況を聞く</b> で表示中の記録の要約をAIが読み上げます。</p></li>
-        <li><h4>公開範囲を決める</h4><p>記録は最初 <b>非公開（自分のみ）</b> です。<b>マイページ</b> の一覧で記録ごとに「公開」スイッチを切り替え、公開相手（ユーザーIDかメールアドレスで検索）を選びます。家族・友人を<b>グループ</b>にしておくと一括で設定できます。</p></li>
-        <li><h4>LINEで共有</h4><p>記録詳細の <b>共有</b> から「LINEで送る」を押すと、要約と記録へのリンクが送れます。リンクを開いた人はログインし、公開相手に入っていれば閲覧できます（相手を先に公開相手へ追加してください）。</p></li>
+        <li><h4>公開範囲を決める</h4><p>記録は最初 <b>非公開（自分のみ）</b> です。記録詳細の「👥公開範囲」か <b>マイページ</b> の一覧で、次の4つから選べます。<br>🔒 <b>非公開</b>：自分だけ ／ 👥 <b>指定会員</b>：選んだ家族・友人だけ（ユーザーIDかメールで検索、<b>グループ</b>で一括追加も可）／ 🪪 <b>登録者全員</b>：ログインした会員なら誰でも ／ 🌍 <b>全員</b>：会員登録していない人もログインなしで閲覧可（写真・位置も公開されます）。</p></li>
+        <li><h4>LINEで共有</h4><p>記録詳細の <b>共有</b> から「LINEで送る」を押すと、要約と記録へのリンクが送れます。「全員に公開」の記録はリンクを開いた人がログインなしで見られます。それ以外は、ログインして閲覧権限がある人だけが見られます。</p></li>
+        <li><h4>ログインせずに見る</h4><p>ログイン画面の「👀 ログインせずに一般公開の情報を見る」で、「全員に公開」された記録を地図で見られます（登録・AI機能は会員のみ）。</p></li>
         <li><h4>3Dで地形を見る</h4><p>記録詳細の <b>🌍 Google Earthで開く</b> で現地を3D表示、<b>🎬 Earth Studio書き出し</b> で空撮アニメ用のプロジェクトファイル（.esp互換JSON）を保存できます。マイページで複数記録を選ぶとルート（巡回）アニメになります。</p></li>
         <li><h4>API・モデル設定</h4><p>⚙設定で接続先（GAS URL）、Gemini APIキー（第1〜第3優先・自動切替）、モデル（自動／日々の暮らし／詳細な分析／コードと複雑な作業）と思考レベルを選べます。フッターに今使ったキーの優先順位が表示されます。</p></li>
       </ol>

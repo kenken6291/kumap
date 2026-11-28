@@ -37,8 +37,20 @@ const Settings = {
 Settings.load();
 
 /* ---------------- 状態 ---------------- */
+const VIS = {
+  private: { icon: '🔒', label: '非公開（自分のみ）', short: '非公開', cls: '' },
+  shared:  { icon: '👥', label: '指定会員に公開', short: '指定会員', cls: 'shared' },
+  members: { icon: '🪪', label: '登録者全員に公開', short: '登録者全員', cls: 'members' },
+  public:  { icon: '🌍', label: '全員に公開（未登録者含む）', short: '全員公開', cls: 'public' }
+};
+const VIS_NOTES = {
+  private: '自分だけが見られます。',
+  shared: '下で選んだ会員だけが、ログインして見られます。',
+  members: 'くまっぷに会員登録してログインした人なら、誰でも見られます。',
+  public: '⚠ 会員登録していない人も、リンクや「ゲスト閲覧」からログインなしで見られます。写真・動画・位置もすべて公開されます。'
+};
 const S = {
-  token: null, user: null,
+  token: null, user: null, guest: false,
   records: [], filtered: [],
   period: '30', from: '', to: '',
   types: new Set(Object.keys(CFG.TYPES)),
@@ -112,7 +124,8 @@ async function api(action, data = {}, opt = {}) {
 }
 function handleSessionExpired() {
   if (!S.token) return;
-  S.token = null; S.user = null;
+  S.token = null; S.user = null; S.guest = false;
+  document.body.classList.remove('guest');
   localStorage.removeItem(LS_SESSION);
   showAuth('login');
   toast('ログインの有効期限が切れました。再ログインしてください', true);
@@ -138,7 +151,11 @@ function updateKeyStatus(r) {
     toast('上位キーでエラー → 第' + r.keyPriority + '優先キーに自動切替しました');
   }
 }
+function requireMember() {
+  if (S.guest || !S.token) throw new Error('この機能は会員ログインが必要です');
+}
 async function callAI({ prompt, systemPrompt, fileIds, task, json, temperature }) {
+  requireMember();
   const { model } = resolveModel(task, (prompt || '').length);
   const thinking = Settings.data.thinking === 'custom' ? 'mid' : Settings.data.thinking;
   const r = await api('gemini', {
@@ -208,6 +225,7 @@ function pcmToWav(b64, mime) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 async function speak(text, label) {
+  requireMember();
   const clean = cleanNarration(text);
   if (!clean) throw new Error('読み上げる内容がありません');
   const r = await api('tts', { keys: Settings.data.keys, model: Settings.data.ttsModel || CFG.TTS_MODEL, voice: Settings.data.voice, text: clean });
@@ -511,9 +529,10 @@ function renderList() {
   }
   ul.innerHTML = S.filtered.map(r => {
     const t = typeInfo(r.type);
+    const v = VIS[r.visibility] || VIS.private;
     const badge = r.isOwner
-      ? (r.visibility === 'shared' ? '<span class="badge shared">👥公開中</span>' : '<span class="badge">🔒非公開</span>')
-      : `<span class="badge from">${esc(r.ownerName || '共有')}さんから</span>`;
+      ? `<span class="badge ${v.cls}">${v.icon}${v.short}</span>`
+      : `<span class="badge from">${esc(r.ownerName || '会員')}さん</span>${r.visibility !== 'shared' ? `<span class="badge ${v.cls}">${v.icon}${v.short}</span>` : ''}`;
     return `<li class="rec-item" data-id="${esc(r.recordId)}">
       <div class="rec-ico" style="background:${t.color}22">${t.icon}</div>
       <div class="rec-main">
@@ -533,11 +552,12 @@ async function loadRecords(silent) {
     const r = await api('listRecords', { scope: 'all' });
     S.records = r.records || [];
     applyFilter();
-    await ensureNames(S.records.flatMap(x => x.grantees || []));
+    if (!S.guest) await ensureNames(S.records.flatMap(x => x.grantees || []));
   } catch (e) { toast(e.message, true); }
   finally { loading(false); }
 }
 async function ensureNames(ids) {
+  if (S.guest) return;
   const need = Array.from(new Set(ids)).filter(id => id && !S.userNames[id]);
   if (!need.length) return;
   try {
@@ -744,9 +764,10 @@ async function openDetail(id) {
     <dt>処置状況</dt><dd>${esc(c.treatment || '-')}</dd>
     <dt>捕獲許可</dt><dd>${esc(c.permit || '-')}</dd>
     <dt>担当区分</dt><dd>${esc(c.division || '-')}</dd>` : '';
-  const visText = r.isOwner
-    ? (r.visibility === 'shared' ? `👥 指定会員に公開（${(r.grantees || []).map(g => esc(S.userNames[g] || g)).join('、') || 'なし'}）` : '🔒 非公開（自分のみ）')
-    : `${esc(r.ownerName)}さんから共有`;
+  const vv = VIS[r.visibility] || VIS.private;
+  let visText = `${vv.icon} ${vv.label}`;
+  if (r.isOwner && r.visibility === 'shared') visText += `（${(r.grantees || []).map(g => esc(S.userNames[g] || g)).join('、') || 'なし'}）`;
+  if (!r.isOwner) visText += `／${esc(r.ownerName || '会員')}さんの記録`;
   $('#detailBody').innerHTML = `
     <div class="detail-head">
       <div class="rec-ico" style="background:${t.color}22">${t.icon}</div>
@@ -767,7 +788,7 @@ async function openDetail(id) {
   foot.innerHTML = `
     <button class="btn small" data-act="earth">🌍 Google Earthで開く</button>
     <button class="btn small" data-act="esp">🎬 Earth Studio書き出し</button>
-    <button class="btn small" data-act="tts">🔊 読み上げ</button>
+    <button class="btn small member-only" data-act="tts">🔊 読み上げ</button>
     <button class="btn small" data-act="share">📤 共有</button>
     ${r.isOwner ? `<button class="btn small" data-act="vis">👥 公開範囲</button>
     <button class="btn small" data-act="edit">✏ 編集</button>
@@ -827,8 +848,13 @@ function openShare(r, afterSave) {
   const text = shareSummary(r);
   $('#shareText').value = text;
   $('#lineBtn').href = 'https://line.me/R/msg/text/?' + encodeURIComponent(text);
-  let note = 'リンクを開いた人は、ログインして閲覧権限がある場合のみ詳細を見られます。';
-  if (r.isOwner && r.visibility !== 'shared') note = '⚠ この記録は現在「非公開」です。送る相手をマイページで公開相手に追加してください。' + (afterSave ? '（保存完了）' : '');
+  const notes = {
+    public: '🌍 全員に公開中：リンクを開いた人は、会員登録・ログインなしで詳細を見られます。',
+    members: '🪪 登録者全員に公開中：リンクを開いた人は、会員ログインすると詳細を見られます。',
+    shared: '👥 指定会員に公開中：リンクを開いた人のうち、公開相手に入っている会員だけがログインして見られます。',
+    private: '⚠ この記録は現在「非公開」です。送る前に「👥公開範囲」で公開範囲を変更してください。' + (afterSave ? '（保存完了）' : '')
+  };
+  const note = notes[r.visibility] || notes.private;
   $('#shareNotice').textContent = note;
   $('#copyUrlBtn').onclick = () => copyText(recordUrl(r));
   $('#copyTextBtn').onclick = () => copyText(text);
@@ -855,7 +881,10 @@ async function openVis(r, forceShared) {
 }
 function renderVis() {
   $$('#visSeg button').forEach(b => b.classList.toggle('on', b.dataset.vis === S.visMode));
-  $('#visShared').style.opacity = S.visMode === 'shared' ? 1 : .45;
+  $('#visShared').classList.toggle('hidden', S.visMode !== 'shared');
+  const note = $('#visNote');
+  note.textContent = VIS_NOTES[S.visMode] || '';
+  note.classList.toggle('warn-note', S.visMode === 'public');
   $('#granteeTags').innerHTML = S.visGrantees.length
     ? S.visGrantees.map(id => `<span class="tag">${esc(S.userNames[id] || id)}<button data-rmg="${esc(id)}">×</button></span>`).join('')
     : '<span class="muted small">まだ追加されていません</span>';
@@ -913,7 +942,8 @@ function renderMyTable() {
       <td>${t.icon} ${esc(t.label.replace(/（.*）/, ''))}</td>
       <td>${esc(animalName(r))}</td>
       <td class="small">${esc(placeText(r)).slice(0, 40)}</td>
-      <td><label class="switch" title="指定会員に公開"><input type="checkbox" class="vis-switch" ${r.visibility === 'shared' ? 'checked' : ''}><span class="sl"></span></label></td>
+      <td><select class="vis-select" data-prev="${esc(r.visibility || 'private')}">${Object.entries(VIS).map(([k, v]) =>
+        `<option value="${k}" ${k === (r.visibility || 'private') ? 'selected' : ''}>${v.icon} ${v.short}</option>`).join('')}</select></td>
       <td class="grantees"><div class="mini-tags">${tags || '<span class="muted small" style="background:none">なし</span>'}</div><button class="btn small ghost" data-editvis>編集</button></td>
       <td><button class="btn small" data-showdetail>詳細</button></td>
     </tr>`;
@@ -998,8 +1028,48 @@ function showAuth(pane) {
     document.getElementById(id).classList.toggle('hidden', id !== ({ login: 'loginForm', register: 'registerForm', temp: 'tempPwPane', forgot: 'forgotForm', force: 'forceChangeForm' }[pane])));
 }
 function saveSession() { localStorage.setItem(LS_SESSION, JSON.stringify({ token: S.token, user: S.user })); }
+/** ゲスト閲覧（ログインなし・一般公開の記録のみ） */
+async function enterGuest(pendingId) {
+  S.guest = true; S.token = null; S.user = null; S.records = [];
+  document.body.classList.add('guest');
+  $('#guestBadge').classList.remove('hidden');
+  $('#authView').classList.add('hidden');
+  $('#appView').classList.remove('hidden');
+  initMap();
+  refreshBadges();
+  setTimeout(() => map.invalidateSize(), 100);
+  // 一般公開は件数が少ない想定なので全期間表示
+  S.period = 'all';
+  $$('#periodSeg button').forEach(x => x.classList.toggle('on', x.dataset.period === 'all'));
+  $('#customRange').classList.add('hidden');
+  await loadRecords();
+  if (pendingId) {
+    sessionStorage.removeItem('kumap_pending_r');
+    history.replaceState(null, '', location.pathname);
+    try {
+      const r = (await api('getRecord', { recordId: pendingId })).record;
+      if (!findRec(r.recordId)) { S.records.push(r); applyFilter(); }
+      openDetail(r.recordId);
+    } catch (e) {
+      sessionStorage.setItem('kumap_pending_r', pendingId);
+      leaveGuest();
+      toast('この記録を見るにはログインが必要です', true);
+    }
+  }
+}
+function leaveGuest() {
+  S.guest = false; S.records = [];
+  document.body.classList.remove('guest');
+  $('#guestBadge').classList.add('hidden');
+  if (markerLayer) markerLayer.clearLayers();
+  $$('.modal.open').forEach(m => closeModal(m.id));
+  showAuth('login');
+}
 async function enterApp() {
   if (S.user.mustChange) { showAuth('force'); return; }
+  S.guest = false;
+  document.body.classList.remove('guest');
+  $('#guestBadge').classList.add('hidden');
   $('#authView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   initMap();
@@ -1016,7 +1086,8 @@ async function enterApp() {
 }
 async function logout() {
   try { await api('logout'); } catch (e) { }
-  S.token = null; S.user = null; S.records = [];
+  S.token = null; S.user = null; S.records = []; S.guest = false;
+  document.body.classList.remove('guest');
   localStorage.removeItem(LS_SESSION);
   mediaCache.forEach(u => URL.revokeObjectURL(u)); mediaCache.clear();
   Player.stop(); Speech.stop();
@@ -1085,6 +1156,11 @@ function bind() {
     finally { loading(false); }
   });
   $('#copyTempPw').addEventListener('click', () => copyText($('#tempPwText').textContent));
+  $('#guestBtn').addEventListener('click', () => {
+    if (!Settings.data.gasUrl) { openSettings(); openModal('settingsModal'); toast('先にGAS WebアプリURLを設定してください'); return; }
+    enterGuest(sessionStorage.getItem('kumap_pending_r'));
+  });
+  $('#toLoginBtn').addEventListener('click', leaveGuest);
   // 再発行
   $('#forgotForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -1202,13 +1278,15 @@ function bind() {
   $('#userSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doUserSearch(); } });
   $('#saveVisBtn').addEventListener('click', async () => {
     if (S.visMode === 'shared' && !S.visGrantees.length) { toast('公開する会員を1人以上追加してください', true); return; }
+    if (S.visMode === 'public' && S.visTarget.visibility !== 'public' &&
+      !confirm('会員登録していない人も含め、誰でもこの記録（写真・動画・位置）を見られるようになります。公開してよろしいですか？')) return;
     loading(true, '保存中…');
     try {
       await setVisibility(S.visTarget, S.visMode, S.visGrantees);
       closeModal('visModal'); applyFilter();
       if ($('#myPageModal').classList.contains('open')) renderMyTable();
       if ($('#detailModal').classList.contains('open')) openDetail(S.visTarget.recordId);
-      toast(S.visMode === 'shared' ? `${S.visGrantees.length}人に公開しました` : '非公開にしました');
+      toast(S.visMode === 'shared' ? `${S.visGrantees.length}人に公開しました` : `「${VIS[S.visMode].label}」にしました`);
     } catch (e) { toast(e.message, true); }
     finally { loading(false); }
   });
@@ -1223,14 +1301,19 @@ function bind() {
   });
   $('#checkAll').addEventListener('change', e => $$('#myTableBody .rowcheck').forEach(c => c.checked = e.target.checked));
   $('#myTableBody').addEventListener('change', async e => {
-    if (!e.target.classList.contains('vis-switch')) return;
-    const tr = e.target.closest('tr'); const r = findRec(tr.dataset.id);
-    const on = e.target.checked;
-    if (on && !(r.grantees || []).length) { e.target.checked = false; openVis(r, true); return; }
+    const sel = e.target;
+    if (!sel.classList.contains('vis-select')) return;
+    const tr = sel.closest('tr'); const r = findRec(tr.dataset.id);
+    const prev = sel.dataset.prev, next = sel.value;
+    if (next === 'shared' && !(r.grantees || []).length) { sel.value = prev; openVis(r, true); return; }
+    if (next === 'public' && !confirm('会員登録していない人も含め、誰でもこの記録（写真・動画・位置）を見られるようになります。公開してよろしいですか？')) { sel.value = prev; return; }
+    sel.disabled = true;
     try {
-      await setVisibility(r, on ? 'shared' : 'private', r.grantees || []);
-      applyFilter(); toast(on ? '指定会員に公開しました' : '非公開にしました');
-    } catch (err) { e.target.checked = !on; toast(err.message, true); }
+      await setVisibility(r, next, r.grantees || []);
+      sel.dataset.prev = next;
+      applyFilter(); toast(`「${VIS[next].label}」にしました`);
+    } catch (err) { sel.value = prev; toast(err.message, true); }
+    finally { sel.disabled = false; }
   });
   $('#myTableBody').addEventListener('click', e => {
     const tr = e.target.closest('tr'); if (!tr) return;
@@ -1253,13 +1336,15 @@ function bind() {
       renderMyTable(); applyFilter(); toast(`${ids.length}件を「${g.name}」に公開しました`);
     } catch (e) { toast(e.message, true); } finally { loading(false); }
   });
-  $('#bulkPrivateBtn').addEventListener('click', async () => {
+  $('#bulkVisBtn').addEventListener('click', async () => {
     const ids = selectedMyIds();
+    const vis = $('#bulkVis').value;
     if (!ids.length) { toast('記録を選択してください'); return; }
+    if (vis === 'public' && !confirm(`選択した${ids.length}件を、会員登録していない人も含めて誰でも見られるようにします（写真・動画・位置も公開）。よろしいですか？`)) return;
     loading(true, '一括変更中…');
     try {
-      for (const id of ids) { const r = findRec(id); await setVisibility(r, 'private', r.grantees || []); }
-      renderMyTable(); applyFilter(); toast(`${ids.length}件を非公開にしました`);
+      for (const id of ids) { const r = findRec(id); await setVisibility(r, vis, r.grantees || []); }
+      renderMyTable(); applyFilter(); toast(`${ids.length}件を「${VIS[vis].label}」にしました`);
     } catch (e) { toast(e.message, true); } finally { loading(false); }
   });
   // 選択記録からルート書き出し
@@ -1357,8 +1442,12 @@ async function boot() {
       return;
     } catch (e) { S.token = null; localStorage.removeItem(LS_SESSION); }
   }
+  if (pendingR) {
+    // 共有リンク：まずログインなしで開けるか（全員公開か）を試す
+    await enterGuest(pendingR);
+    return;
+  }
   showAuth('login');
-  if (pendingR) toast('共有された記録を見るにはログインしてください');
   if (!localStorage.getItem(LS_HELP_SEEN)) { openModal('helpModal'); localStorage.setItem(LS_HELP_SEEN, '1'); }
 }
 document.addEventListener('DOMContentLoaded', boot);

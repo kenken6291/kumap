@@ -7,7 +7,7 @@
  *           実行ユーザー: 自分 / アクセスできるユーザー: 全員
  */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const APP_NAME = 'くまっぷ 野生動物出没・捕獲記録';
 const SESSION_DAYS = 14;
 const MAX_FAIL = 5;            // 連続失敗でロック
@@ -363,14 +363,25 @@ function updateProfile_(req) {
 function permsFor_(recordId, all) {
   return (all || readAll_('Permissions')).filter(p => p.recordId === recordId).map(p => p.granteeId);
 }
+const VISIBILITIES = ['private', 'shared', 'members', 'public'];
+/** 公開範囲の判定
+ *  private: 本人のみ / shared: 指定会員 / members: ログイン会員全員 / public: 未登録者を含む全員 */
 function canView_(rec, userId, perms) {
   if (rec.deleted === 'TRUE') return false;
+  if (rec.visibility === 'public') return true;
+  if (!userId) return false;
   if (rec.ownerId === userId) return true;
+  if (rec.visibility === 'members') return true;
   if (rec.visibility !== 'shared') return false;
   return perms.some(p => p.recordId === rec.recordId && p.granteeId === userId);
 }
+/** トークンがあれば会員として認証、無ければゲスト（null） */
+function optUser_(req) {
+  if (!req.token) return null;
+  return authReady_(req);
+}
 function toClient_(rec, userId, perms, nameMap) {
-  const isOwner = rec.ownerId === userId;
+  const isOwner = !!userId && rec.ownerId === userId;
   return {
     recordId: rec.recordId, ownerId: rec.ownerId, ownerName: nameMap[rec.ownerId] || '', isOwner,
     type: rec.type, animal: rec.animal, animalOther: rec.animalOther,
@@ -390,24 +401,29 @@ function nameMap_() {
 }
 
 function listRecords_(req) {
-  const u = authReady_(req);
+  const u = optUser_(req);
+  const uid = u ? u.userId : null;
   const perms = readAll_('Permissions');
   const names = nameMap_();
   const scope = req.scope || 'all';
-  let recs = readAll_('Records').filter(r => canView_(r, u.userId, perms));
-  if (scope === 'mine') recs = recs.filter(r => r.ownerId === u.userId);
+  let recs = readAll_('Records').filter(r => canView_(r, uid, perms));
+  if (scope === 'mine' && uid) recs = recs.filter(r => r.ownerId === uid);
   if (req.from) recs = recs.filter(r => r.date >= req.from);
   if (req.to) recs = recs.filter(r => r.date <= req.to);
   recs.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  return { records: recs.map(r => toClient_(r, u.userId, perms, names)) };
+  if (!uid) recs = recs.slice(0, 1000); // ゲストは上限あり
+  return { records: recs.map(r => toClient_(r, uid, perms, names)), guest: !uid };
 }
 
 function getRecord_(req) {
-  const u = authReady_(req);
+  const u = optUser_(req);
+  const uid = u ? u.userId : null;
   const perms = readAll_('Permissions');
   const rec = readAll_('Records').find(r => r.recordId === req.recordId);
-  if (!rec || !canView_(rec, u.userId, perms)) throw new Error('記録が見つからないか、閲覧権限がありません');
-  return { record: toClient_(rec, u.userId, perms, nameMap_()) };
+  if (!rec || !canView_(rec, uid, perms)) {
+    throw new Error(uid ? '記録が見つからないか、閲覧権限がありません' : 'この記録を見るにはログインが必要です');
+  }
+  return { record: toClient_(rec, uid, perms, nameMap_()), guest: !uid };
 }
 
 const TYPES = ['sighting', 'trace', 'capture'];
@@ -492,7 +508,7 @@ function deleteRecord_(req) {
 
 function setVisibility_(req) {
   const u = authReady_(req);
-  const vis = req.visibility === 'shared' ? 'shared' : 'private';
+  const vis = VISIBILITIES.indexOf(req.visibility) >= 0 ? req.visibility : 'private';
   const users = readAll_('Users');
   const ids = Array.from(new Set((req.granteeIds || []).map(String)))
     .filter(id => id !== u.userId && users.some(x => x.userId === id && x.status !== 'disabled')).slice(0, 100);
@@ -597,7 +613,7 @@ function uploadMedia_(req) {
 
 function canAccessFile_(fileId, userId) {
   const f = DriveApp.getFileById(fileId);
-  if (f.getDescription() === 'owner:' + userId) return f;
+  if (userId && f.getDescription() === 'owner:' + userId) return f;
   const perms = readAll_('Permissions');
   const ok = readAll_('Records').some(r => r.mediaJson.indexOf(fileId) >= 0 &&
     safeJson_(r.mediaJson, []).some(m => m.fileId === fileId) && canView_(r, userId, perms));
@@ -606,8 +622,8 @@ function canAccessFile_(fileId, userId) {
 }
 
 function getMedia_(req) {
-  const u = authReady_(req);
-  const f = canAccessFile_(String(req.fileId || ''), u.userId);
+  const u = optUser_(req);
+  const f = canAccessFile_(String(req.fileId || ''), u ? u.userId : null);
   const blob = f.getBlob();
   if (req.thumb && /^image\//.test(blob.getContentType())) {
     try {
