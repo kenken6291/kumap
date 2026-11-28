@@ -5,7 +5,7 @@
 window.APP_CONFIG = {
   APP_NAME: 'くまっぷ',
   APP_SUBTITLE: '野生動物 出没・捕獲記録マップ',
-  VERSION: '1.2.0',
+  VERSION: '1.2.1',
 
   // GAS WebアプリURL（https://script.google.com/macros/s/xxxx/exec）
   GAS_URL: 'https://script.google.com/macros/s/AKfycbzEd1fkXCCS8uIB3Tlxk1XFlERGClWko7CFgTu9jweEDT2QEgGouCS_UHRuQ0rVh6_x7w/exec',

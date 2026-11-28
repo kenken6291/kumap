@@ -475,11 +475,26 @@ function renderMarkers() {
     m.addTo(markerLayer);
   });
 }
+/** スマホ時の一覧パネル表示：map=地図を表示（一覧を畳む）/ half=半分 / list=一覧を広げる */
+function isMobile() { return window.innerWidth <= 820; }
+function currentPanel() {
+  const p = $('#sidePanel');
+  return p.classList.contains('collapsed') ? 'map' : p.classList.contains('expanded') ? 'list' : 'half';
+}
+function setPanel(view) {
+  const p = $('#sidePanel');
+  p.classList.toggle('collapsed', view === 'map');
+  p.classList.toggle('expanded', view === 'list');
+  $$('#viewToggle button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  $('#backToMapBtn').classList.toggle('hidden', !(isMobile() && view === 'list'));
+  if (view === 'list') $('#recList').scrollTop = 0;
+  setTimeout(() => map && map.invalidateSize(), 300);
+}
 function startPick() {
   S.picking = true;
   $('#mapHint').classList.remove('hidden');
   map.getContainer().style.cursor = 'crosshair';
-  const p = $('#sidePanel'); if (window.innerWidth <= 820) { p.classList.add('collapsed'); p.classList.remove('expanded'); }
+  if (isMobile()) setPanel('map');
 }
 function endPick() {
   S.picking = false;
@@ -1464,16 +1479,19 @@ function bind() {
     const b = e.target.closest('[data-animal]'); if (!b) return;
     b.classList.toggle('on'); S.animals[b.classList.contains('on') ? 'add' : 'delete'](b.dataset.animal); applyFilter();
   });
-  $('#recList').addEventListener('click', e => { const li = e.target.closest('[data-id]'); if (li) openDetail(li.dataset.id); });
+  $('#recList').addEventListener('click', e => {
+    const li = e.target.closest('[data-id]'); if (!li) return;
+    if (isMobile() && currentPanel() === 'list') setPanel('half'); // 詳細を閉じたら地図で位置が見えるように
+    openDetail(li.dataset.id);
+  });
+  $('#viewToggle').addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (b) setPanel(b.dataset.view); });
+  $('#backToMapBtn').addEventListener('click', () => setPanel('map'));
+  window.addEventListener('resize', () => $('#backToMapBtn').classList.toggle('hidden', !(isMobile() && currentPanel() === 'list')));
   $('#reloadBtn').addEventListener('click', () => loadRecords());
   $('#ttsReportBtn').addEventListener('click', () => narrateRecords(S.filtered, '🔊 出没状況を読み上げ中…'));
   $('#ttsStopBtn').addEventListener('click', () => Player.stop());
   $('#panelHandle').addEventListener('click', () => {
-    const p = $('#sidePanel');
-    if (p.classList.contains('collapsed')) p.classList.remove('collapsed');
-    else if (p.classList.contains('expanded')) { p.classList.remove('expanded'); p.classList.add('collapsed'); }
-    else p.classList.add('expanded');
-    setTimeout(() => map.invalidateSize(), 300);
+    setPanel({ map: 'half', half: 'list', list: 'map' }[currentPanel()]);
   });
   $('#modelBadge').addEventListener('click', () => { openSettings(); openModal('settingsModal'); });
 

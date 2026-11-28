@@ -130,6 +130,11 @@
     <aside class="panel" id="sidePanel">
       <button class="panel-handle" id="panelHandle" aria-label="一覧を開閉"><span></span></button>
       <div class="panel-head">
+        <div class="view-toggle mobile-only" id="viewToggle">
+          <button data-view="map">🗺 地図を表示</button>
+          <button data-view="half" class="on">◫ 半分</button>
+          <button data-view="list">📋 一覧を広げる</button>
+        </div>
         <div class="filters">
           <div class="seg" id="periodSeg">
             <button data-period="7">1週間</button>
@@ -154,6 +159,7 @@
       <button class="fab gps" id="gpsAddBtn" title="現在地で記録">📍<span>現在地で記録</span></button>
       <button class="fab" id="mapAddBtn" title="地図をタップして記録">＋<span>地図で記録</span></button>
     </div>
+    <button class="back-to-map mobile-only hidden" id="backToMapBtn">🗺 地図に戻る</button>
     <div class="map-hint hidden" id="mapHint">記録したい地点を地図上でタップしてください <button class="btn small" id="cancelPick">取消</button></div>
   </main>
 
