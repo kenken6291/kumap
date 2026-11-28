@@ -59,6 +59,8 @@ const S = {
   formMedia: [],          // {fileId,name,mimeType,status,preview}
   groups: [], userNames: {},
   visTarget: null, visGrantees: [], visMode: 'private',
+  visBulkIds: null,       // 一括設定中の recordId 配列
+  mySel: new Set(),       // マイページでチェックした recordId
   groupMembers: [],
   lastKey: null
 };
@@ -583,15 +585,15 @@ async function openRecordForm(init = {}, existing = null) {
   f.reset();
   S.formMedia = [];
   $('#aiBox').classList.add('hidden');
-  $('#recordModalTitle').textContent = existing ? '記録を編集' : '記録を登録';
+  $('#recordModalTitle').textContent = existing ? (existing.recordId ? '記録を編集' : '記録を登録（AI取り込み）') : '記録を登録';
   if (existing) {
     const r = existing;
-    f.recordId.value = r.recordId;
+    f.recordId.value = r.recordId || '';
     setFormType(r.type);
     f.animal.value = CFG.ANIMALS.indexOf(r.animal) >= 0 ? r.animal : 'その他';
     f.animalOther.value = r.animalOther || '';
     f.date.value = r.date; f.time.value = r.time || '';
-    f.lat.value = r.lat; f.lng.value = r.lng;
+    f.lat.value = r.lat != null ? r.lat : ''; f.lng.value = r.lng != null ? r.lng : '';
     f.address.value = r.address || ''; f.placeMemo.value = r.placeMemo || '';
     f.description.value = r.description || '';
     if (r.aiSummary) { f.aiSummary.value = r.aiSummary; $('#aiBox').classList.remove('hidden'); }
@@ -721,7 +723,13 @@ async function saveRecord(ev) {
     S.records.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
     applyFilter();
     toast(rec.recordId ? '更新しました' : '保存しました（非公開）');
-    if (!rec.recordId) openShare(r.record, true);
+    if (!rec.recordId && Imp.returnIdx !== null) {
+      // AI取り込みから来た場合は結果一覧に戻る
+      const it = Imp.items[Imp.returnIdx];
+      if (it) { it.done = true; it.savedId = r.record.recordId; }
+      Imp.returnIdx = null;
+      renderImportResult(); openModal('importModal');
+    } else if (!rec.recordId) openShare(r.record, true);
   } catch (e) { toast(e.message, true); }
   finally { loading(false); }
 }
@@ -833,6 +841,191 @@ async function openDetail(id) {
   }
 }
 
+/* ---------------- AI取り込み（写真・Webニュース・記事） ---------------- */
+const Imp = { tab: 'photo', photos: [], items: [], source: null, result: null, returnIdx: null };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function openImport() {
+  if (!$('#importBaseDate').value) $('#importBaseDate').value = todayStr();
+  renderImportPhotos();
+  openModal('importModal');
+}
+function switchImportTab(t) {
+  Imp.tab = t;
+  $$('#importTabs button').forEach(b => b.classList.toggle('on', b.dataset.itab === t));
+  ['photo', 'url', 'text'].forEach(k => $('#ipane-' + k).classList.toggle('hidden', k !== t));
+}
+function renderImportPhotos() {
+  $('#importGrid').innerHTML = Imp.photos.map((m, i) => {
+    const st = m.status === 'uploading' ? '<div class="st">アップロード中…</div>' : m.status === 'error' ? '<div class="st">失敗</div>' : '';
+    return `<div class="media-cell"><img src="${m.preview}" alt="">${st}<button type="button" class="rm" data-irm="${i}">×</button></div>`;
+  }).join('');
+  $('#importRunBtn').disabled = Imp.photos.some(m => m.status === 'uploading');
+}
+async function addImportPhotos(files) {
+  for (const file of files) {
+    if (!/^image\//.test(file.type)) { toast('画像ファイルを選んでください', true); continue; }
+    if (Imp.photos.length >= 4) { toast('写真は4枚までです', true); break; }
+    const item = { name: file.name, mimeType: file.type, status: 'uploading', preview: URL.createObjectURL(file) };
+    Imp.photos.push(item); renderImportPhotos();
+    try {
+      const c = await compressImage(file);
+      const dataUrl = await readAsDataURL(c.blob);
+      const r = await api('uploadMedia', { name: c.name, mimeType: c.mimeType, base64: dataUrl.split(',')[1] });
+      Object.assign(item, r.media, { status: 'done' });
+    } catch (e) { item.status = 'error'; toast('アップロード失敗: ' + e.message, true); }
+    renderImportPhotos();
+  }
+}
+async function geocodeJP(q) {
+  if (!q.trim()) return null;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=jp&limit=1&accept-language=ja&q=${encodeURIComponent(q)}`);
+    const j = await r.json();
+    if (j && j[0]) return { lat: Number(j[0].lat), lng: Number(j[0].lon), name: j[0].display_name };
+  } catch (e) { }
+  return null;
+}
+function distKm(a, b) {
+  const R = 6371, rad = x => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function animalKey(r) { return r.animal === 'その他' ? (r.animalOther || 'その他') : r.animal; }
+function normalizeItem(x, baseDate) {
+  const it = Object.assign({}, x);
+  it.warnings = Array.isArray(x.warnings) ? x.warnings.filter(Boolean) : [];
+  if (!CFG.TYPES[it.type]) it.type = 'sighting';
+  if (CFG.ANIMALS.indexOf(it.animal) < 0) { it.animalOther = it.animalOther || it.animal || ''; it.animal = 'その他'; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(it.date || '')) { it.date = baseDate; it.warnings.push('発生日が読み取れないため基準日を仮に設定'); }
+  if (it.date > todayStr()) it.warnings.push('発生日が未来の日付です。確認してください');
+  it.time = /^\d{1,2}:\d{2}$/.test(it.time || '') ? it.time.padStart(5, '0') : '';
+  it.lat = isFinite(Number(it.lat)) && it.lat !== null && it.lat !== '' ? Number(it.lat) : null;
+  it.lng = isFinite(Number(it.lng)) && it.lng !== null && it.lng !== '' ? Number(it.lng) : null;
+  it.capture = it.capture || {};
+  it.confidence = Math.max(0, Math.min(1, Number(it.confidence) || 0));
+  it.address = [it.prefecture, it.city, it.place].filter(Boolean).join('');
+  it.notes = [];
+  return it;
+}
+async function runImport() {
+  try { requireMember(); } catch (e) { toast(e.message, true); return; }
+  const payload = {
+    keys: Settings.data.keys, model: resolveModel('analysis', 0).model,
+    thinking: Settings.data.thinking === 'custom' ? 'mid' : Settings.data.thinking,
+    baseDate: $('#importBaseDate').value || todayStr(), sourceLabel: $('#importSource').value.trim()
+  };
+  if (Imp.tab === 'photo') {
+    payload.fileIds = Imp.photos.filter(m => m.status === 'done').map(m => m.fileId);
+    if (!payload.fileIds.length) { toast('写真を選んでください'); return; }
+  } else if (Imp.tab === 'url') {
+    payload.url = $('#importUrl').value.trim();
+    if (!/^https?:\/\//.test(payload.url)) { toast('URLを入力してください'); return; }
+  } else {
+    payload.text = $('#importText').value.trim();
+    if (payload.text.length < 20) { toast('記事の本文を貼り付けてください'); return; }
+  }
+  loading(true, Imp.tab === 'url' ? '記事を取得してAIが読み取り中…' : 'AIが読み取り・内容チェック中…');
+  try {
+    const r = await api('aiExtract', payload);
+    updateKeyStatus(r);
+    Imp.result = r.result || {}; Imp.source = r.source || {}; Imp.source.tab = Imp.tab;
+    Imp.items = (Imp.result.items || []).map(x => normalizeItem(x, r.baseDate));
+    // 位置の特定（住所→座標）と重複チェック
+    for (let i = 0; i < Imp.items.length; i++) {
+      const it = Imp.items[i];
+      loading(true, `位置を確認中…（${i + 1}/${Imp.items.length}）`);
+      let g = await geocodeJP([it.prefecture, it.city, it.place].filter(Boolean).join(' '));
+      if (!g && it.place) { await sleep(1100); g = await geocodeJP([it.prefecture, it.city].filter(Boolean).join(' ')); if (g) it.notes.push({ t: '詳しい地点が見つからず、市区町村の中心で仮置き', c: '' }); }
+      if (g) { it.lat = g.lat; it.lng = g.lng; it.notes.push({ t: '位置を住所から特定：' + g.name.split(',').slice(0, 4).join(','), c: 'ok' }); }
+      else if (it.lat !== null) it.notes.push({ t: '位置はAIの推定座標です（要確認）', c: '' });
+      else it.notes.push({ t: '位置を特定できませんでした。「確認・編集して登録」で地点を指定してください', c: 'dup' });
+      if (it.lat !== null) {
+        const dups = S.records.filter(rec => rec.date === it.date && animalKey(rec) === animalKey(it) && distKm(rec, it) < 5);
+        dups.forEach(d => it.notes.push({ t: `重複の可能性：登録済み「${d.date} ${animalName(d)} ${placeText(d)}」`, c: 'dup', id: d.recordId }));
+      }
+      if (i < Imp.items.length - 1) await sleep(1100); // Nominatimの利用規約（1秒1件）
+    }
+    renderImportResult();
+  } catch (e) { toast(e.message, true); }
+  finally { loading(false); }
+}
+function sourceLine() {
+  const s = Imp.source || {};
+  if (s.url) return '出典: ' + (s.label ? s.label + ' ' : '') + (s.title ? '「' + s.title + '」 ' : '') + s.url;
+  return '出典: ' + (s.label || (s.tab === 'photo' ? '写真（ニュース画面等）' : '記事テキスト')) + `（基準日 ${$('#importBaseDate').value}）`;
+}
+function itemToRecord(it, idx) {
+  const firstIdx = Imp.items.findIndex(x => !x.done);
+  const attach = Imp.source && Imp.source.tab === 'photo' && $('#importAttach').checked && idx === firstIdx;
+  const desc = [it.description, it.injuries ? 'けが人：' + it.injuries : ''].filter(Boolean).join('\n') +
+    '\n' + sourceLine() + '\n※AI取り込みをもとに登録。座標は概略です。';
+  return {
+    type: it.type, animal: it.animal, animalOther: it.animalOther || '',
+    lat: it.lat, lng: it.lng, address: it.address, placeMemo: it.placeMemo || '',
+    date: it.date, time: it.time, description: desc.trim(), aiSummary: '',
+    media: attach ? Imp.photos.filter(m => m.status === 'done').map(m => ({ fileId: m.fileId, name: m.name, mimeType: m.mimeType })) : [],
+    capture: it.type === 'capture' ? it.capture : {}
+  };
+}
+function renderImportResult() {
+  const box = $('#importResult');
+  const res = Imp.result || {};
+  box.classList.remove('hidden');
+  const checks = (res.checks || []).filter(Boolean);
+  let html = `<div class="imp-summary"><b>AIの読み取り結果</b>${res.sourceTitle ? `：${esc(res.sourceTitle)}` : ''}<br>${esc(res.summary || '')}
+    ${checks.length ? `<ul>${checks.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}</div>`;
+  if (res.isWildlifeIncident === false || !Imp.items.length) {
+    box.innerHTML = html + '<p class="empty">野生動物の出没・捕獲に関する情報は見つかりませんでした。</p>';
+    return;
+  }
+  const remain = Imp.items.filter(x => !x.done && x.lat !== null).length;
+  html += Imp.items.map((it, i) => {
+    const t = typeInfo(it.type);
+    const cl = it.confidence >= 0.75 ? 'hi' : it.confidence >= 0.45 ? 'mid' : 'lo';
+    const c = it.capture || {};
+    const capTxt = it.type === 'capture' ? [c.treatment, c.size, c.weight, c.sex, c.division].filter(Boolean).join('・') : '';
+    const warns = it.warnings.map(w => `<li>⚠ ${esc(w)}</li>`).join('') +
+      it.notes.map(n => `<li class="${n.c}">${n.c === 'ok' ? '✔' : n.c === 'dup' ? '⛔' : 'ℹ'} ${esc(n.t)}</li>`).join('');
+    return `<div class="imp-card ${it.done ? 'done' : ''}">
+      <div class="imp-head"><span class="rec-ico" style="background:${t.color}22;width:34px;height:34px;font-size:1.1rem">${t.icon}</span>
+        <b>${esc(animalName(it))}</b><span class="muted small">${esc(t.label)}</span>
+        <span class="conf ${cl}">信頼度 ${Math.round(it.confidence * 100)}%</span>${it.done ? '<span class="badge shared">✔ 登録済み</span>' : ''}</div>
+      <dl class="imp-grid">
+        <dt>日時</dt><dd>${esc(it.date)} ${esc(it.time || '（時刻不明）')}</dd>
+        <dt>場所</dt><dd>${esc(it.address || '不明')} ${it.placeMemo ? `<span class="muted">（${esc(it.placeMemo)}）</span>` : ''}</dd>
+        ${it.injuries ? `<dt>けが人</dt><dd>${esc(it.injuries)}</dd>` : ''}
+        ${capTxt ? `<dt>捕獲</dt><dd>${esc(capTxt)}</dd>` : ''}
+        <dt>内容</dt><dd>${esc(it.description || '')}</dd>
+      </dl>
+      ${warns ? `<ul class="imp-warn">${warns}</ul>` : ''}
+      ${it.done ? '' : `<div class="imp-actions">
+        <button class="btn small" data-iedit="${i}">✏ 確認・編集して登録</button>
+        <button class="btn small primary" data-isave="${i}" ${it.lat === null ? 'disabled title="位置が未確定です"' : ''}>✅ そのまま登録</button></div>`}
+    </div>`;
+  }).join('');
+  if (remain > 1) html += `<button class="btn primary block" id="importSaveAll">✅ 未登録の${remain}件をすべてそのまま登録</button>`;
+  html += '<p class="muted small">※登録した記録は「非公開」になります。公開範囲は記録詳細またはマイページで変更できます。</p>';
+  box.innerHTML = html;
+}
+async function saveImportItem(i, silent) {
+  const it = Imp.items[i];
+  if (!it || it.done) return;
+  if (it.lat === null) { toast('位置が未確定です。「確認・編集して登録」で地点を指定してください', true); return; }
+  const r = await api('saveRecord', { record: itemToRecord(it, i) });
+  it.done = true; it.savedId = r.record.recordId;
+  S.records.unshift(r.record);
+  S.records.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  if (!silent) { applyFilter(); renderImportResult(); toast('登録しました（非公開）'); }
+}
+function editImportItem(i) {
+  Imp.returnIdx = i;
+  closeModal('importModal');
+  const rec = itemToRecord(Imp.items[i], i);
+  rec.recordId = '';
+  openRecordForm({}, rec);
+}
+
 /* ---------------- 共有 ---------------- */
 function recordUrl(r) {
   const base = (CFG.PUBLIC_URL || (location.origin + location.pathname)).replace(/[?#].*$/, '');
@@ -870,9 +1063,25 @@ async function loadGroups() {
 }
 async function openVis(r, forceShared) {
   S.visTarget = r;
+  S.visBulkIds = null;
   S.visGrantees = (r.grantees || []).slice();
   S.visMode = forceShared ? 'shared' : (r.visibility || 'private');
   $('#visRecordLabel').textContent = `${r.date} ${animalName(r)}（${typeInfo(r.type).label}）・${placeText(r)}`;
+  $('#userSearchInput').value = ''; $('#userSearchResult').innerHTML = '';
+  renderVis();
+  openModal('visModal');
+  await loadGroups();
+  renderVis();
+}
+/** チェックした複数記録の公開範囲をまとめて設定（指定会員の選択用） */
+async function openVisBulk(ids, mode) {
+  S.visTarget = null;
+  S.visBulkIds = ids.slice();
+  // 選択記録すべてに共通する公開相手を初期値に
+  const lists = ids.map(id => (findRec(id) || {}).grantees || []);
+  S.visGrantees = lists.length ? lists.reduce((a, b) => a.filter(x => b.indexOf(x) >= 0)) : [];
+  S.visMode = mode || 'shared';
+  $('#visRecordLabel').innerHTML = `<b>チェックした${ids.length}件</b>の公開範囲をまとめて設定します。<br><span class="muted">※「指定会員」の場合、各記録の公開相手は下のリストに置き換わります。</span>`;
   $('#userSearchInput').value = ''; $('#userSearchResult').innerHTML = '';
   renderVis();
   openModal('visModal');
@@ -913,6 +1122,15 @@ async function setVisibility(rec, visibility, granteeIds) {
   if (target) { target.visibility = r.visibility; target.grantees = r.grantees; }
   return r;
 }
+async function setVisibilityBulk(ids, visibility, granteeIds) {
+  const r = await api('setVisibilityBulk', { recordIds: ids, visibility, granteeIds: granteeIds || [] });
+  (r.results || []).forEach(x => {
+    const t = findRec(x.recordId);
+    if (t) { t.visibility = x.visibility; t.grantees = x.grantees; }
+  });
+  return r;
+}
+const PUBLIC_CONFIRM = n => `${n > 1 ? `チェックした${n}件の記録` : 'この記録'}を、会員登録していない人も含めて誰でも見られるようにします（写真・動画・位置も公開）。よろしいですか？`;
 
 /* ---------------- マイページ ---------------- */
 async function openMyPage() {
@@ -930,14 +1148,15 @@ function switchTab(id) {
   $$('#myPageModal .tab-pane').forEach(p => p.classList.toggle('hidden', p.id !== id));
 }
 function renderMyTable() {
-  const mine = S.records.filter(r => r.isOwner);
-  $('#bulkGroup').innerHTML = '<option value="">グループを選択</option>' + S.groups.map(g => `<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join('');
-  $('#checkAll').checked = false;
+  const mine = myRecords();
+  // 削除済みなど存在しないIDは選択から外す
+  S.mySel.forEach(id => { if (!mine.some(r => r.recordId === id)) S.mySel.delete(id); });
   $('#myTableBody').innerHTML = mine.length ? mine.map(r => {
     const t = typeInfo(r.type);
     const tags = (r.grantees || []).map(id => `<span>${esc(S.userNames[id] || id)}</span>`).join('');
-    return `<tr data-id="${esc(r.recordId)}">
-      <td><input type="checkbox" class="rowcheck"></td>
+    const on = S.mySel.has(r.recordId);
+    return `<tr data-id="${esc(r.recordId)}" class="${on ? 'sel' : ''}">
+      <td><input type="checkbox" class="rowcheck" ${on ? 'checked' : ''} aria-label="選択"></td>
       <td>${esc(r.date)}<br><span class="muted small">${esc(r.time || '')}</span></td>
       <td>${t.icon} ${esc(t.label.replace(/（.*）/, ''))}</td>
       <td>${esc(animalName(r))}</td>
@@ -948,6 +1167,40 @@ function renderMyTable() {
       <td><button class="btn small" data-showdetail>詳細</button></td>
     </tr>`;
   }).join('') : '<tr><td colspan="8" class="empty">まだ自分の記録がありません</td></tr>';
+  updateSelUI();
+}
+function myRecords() { return S.records.filter(r => r.isOwner); }
+function selectedMyIds() { return myRecords().map(r => r.recordId).filter(id => S.mySel.has(id)); }
+/** 選択件数・全選択チェック（一部選択は中間表示）・ボタン活性を更新 */
+function updateSelUI() {
+  const total = myRecords().length;
+  const n = selectedMyIds().length;
+  const c = $('#selCount');
+  c.textContent = `${n}件選択中（全${total}件）`;
+  c.classList.toggle('has', n > 0);
+  const all = $('#checkAll');
+  all.checked = total > 0 && n === total;
+  all.indeterminate = n > 0 && n < total;
+  $('#bulkVisBtn').disabled = n === 0;
+  $('#bulkEspBtn').disabled = n === 0;
+  $('#selNoneBtn').disabled = n === 0;
+  $('#selAllBtn').disabled = total === 0 || n === total;
+}
+function setAllSelected(on) {
+  S.mySel.clear();
+  if (on) myRecords().forEach(r => S.mySel.add(r.recordId));
+  $$('#myTableBody tr[data-id]').forEach(tr => {
+    tr.classList.toggle('sel', on);
+    const cb = tr.querySelector('.rowcheck'); if (cb) cb.checked = on;
+  });
+  updateSelUI();
+}
+function toggleRowSelected(tr, on) {
+  const id = tr.dataset.id;
+  if (on) S.mySel.add(id); else S.mySel.delete(id);
+  tr.classList.toggle('sel', on);
+  const cb = tr.querySelector('.rowcheck'); if (cb) cb.checked = on;
+  updateSelUI();
 }
 function renderGroups() {
   $('#groupList').innerHTML = S.groups.length ? S.groups.map(g => `
@@ -968,7 +1221,6 @@ function resetGroupEdit() {
   $('#groupEditTitle').textContent = '新しいグループ'; $('#groupSearchResult').innerHTML = '';
   renderGroupMembers();
 }
-function selectedMyIds() { return $$('#myTableBody tr').filter(tr => tr.querySelector('.rowcheck')?.checked).map(tr => tr.dataset.id); }
 
 /* ---------------- 設定画面 ---------------- */
 function modelBadgeText() {
@@ -1111,7 +1363,13 @@ function bind() {
     const o = e.target.closest('[data-open]');
     if (o) { if (o.dataset.open === 'settingsModal') openSettings(); openModal(o.dataset.open); }
     const c = e.target.closest('[data-close]');
-    if (c) { const m = c.closest('.modal'); closeModal(m.id); if (m.id === 'recordModal') { Speech.stop(); if (pickMarker) { map.removeLayer(pickMarker); pickMarker = null; } } }
+    if (c) {
+      const m = c.closest('.modal'); closeModal(m.id);
+      if (m.id === 'recordModal') {
+        Speech.stop(); if (pickMarker) { map.removeLayer(pickMarker); pickMarker = null; }
+        if (Imp.returnIdx !== null) { Imp.returnIdx = null; openModal('importModal'); } // 取り込み結果に戻る
+      }
+    }
     if (e.target.classList.contains('modal') && e.target.id !== 'recordModal') closeModal(e.target.id);
     const a = e.target.closest('[data-auth]');
     if (a) { e.preventDefault(); showAuth(a.dataset.auth); }
@@ -1222,6 +1480,34 @@ function bind() {
   // 記録追加
   $('#mapAddBtn').addEventListener('click', () => { startPick(); toast('地図をタップして地点を選んでください'); });
   $('#cancelPick').addEventListener('click', endPick);
+  // AI取り込み
+  $('#importBtn').addEventListener('click', openImport);
+  $('#importTabs').addEventListener('click', e => { const b = e.target.closest('[data-itab]'); if (b) switchImportTab(b.dataset.itab); });
+  $('#importPickBtn').addEventListener('click', () => $('#importFile').click());
+  $('#importFile').addEventListener('change', e => { const fs = Array.from(e.target.files || []); e.target.value = ''; addImportPhotos(fs); });
+  $('#importGrid').addEventListener('click', e => { const b = e.target.closest('[data-irm]'); if (b) { Imp.photos.splice(+b.dataset.irm, 1); renderImportPhotos(); } });
+  $('#importRunBtn').addEventListener('click', runImport);
+  $('#importResult').addEventListener('click', async e => {
+    const ed = e.target.closest('[data-iedit]');
+    if (ed) { editImportItem(+ed.dataset.iedit); return; }
+    const sv = e.target.closest('[data-isave]');
+    if (sv) {
+      const it = Imp.items[+sv.dataset.isave];
+      if (it.notes.some(n => n.c === 'dup' && n.id) && !confirm('登録済みの記録と重複している可能性があります。登録しますか？')) return;
+      loading(true, '登録中…');
+      try { await saveImportItem(+sv.dataset.isave); } catch (err) { toast(err.message, true); } finally { loading(false); }
+      return;
+    }
+    if (e.target.closest('#importSaveAll')) {
+      const idx = Imp.items.map((x, i) => i).filter(i => !Imp.items[i].done && Imp.items[i].lat !== null);
+      if (!confirm(`${idx.length}件をそのまま登録します。よろしいですか？`)) return;
+      loading(true, `${idx.length}件を登録中…`);
+      let n = 0;
+      try { for (const i of idx) { await saveImportItem(i, true); n++; } }
+      catch (err) { toast(err.message, true); }
+      finally { loading(false); applyFilter(); renderImportResult(); if (n) toast(`${n}件を登録しました（非公開）`); }
+    }
+  });
   $('#gpsAddBtn').addEventListener('click', async () => {
     loading(true, '現在地を取得中…');
     try { const p = await getGPS(); map.setView([p.lat, p.lng], 15); openRecordForm(p); }
@@ -1278,8 +1564,19 @@ function bind() {
   $('#userSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doUserSearch(); } });
   $('#saveVisBtn').addEventListener('click', async () => {
     if (S.visMode === 'shared' && !S.visGrantees.length) { toast('公開する会員を1人以上追加してください', true); return; }
-    if (S.visMode === 'public' && S.visTarget.visibility !== 'public' &&
-      !confirm('会員登録していない人も含め、誰でもこの記録（写真・動画・位置）を見られるようになります。公開してよろしいですか？')) return;
+    if (S.visBulkIds) {
+      const ids = S.visBulkIds;
+      if (S.visMode === 'public' && !confirm(PUBLIC_CONFIRM(ids.length))) return;
+      loading(true, `${ids.length}件を一括変更中…`);
+      try {
+        const r = await setVisibilityBulk(ids, S.visMode, S.visGrantees);
+        closeModal('visModal'); applyFilter(); renderMyTable();
+        toast(`${r.updated}件を「${VIS[S.visMode].label}」にしました` + (r.skipped ? `（${r.skipped}件は対象外）` : ''));
+      } catch (e) { toast(e.message, true); }
+      finally { loading(false); S.visBulkIds = null; }
+      return;
+    }
+    if (S.visMode === 'public' && S.visTarget.visibility !== 'public' && !confirm(PUBLIC_CONFIRM(1))) return;
     loading(true, '保存中…');
     try {
       await setVisibility(S.visTarget, S.visMode, S.visGrantees);
@@ -1299,14 +1596,18 @@ function bind() {
     try { const r = await api('updateProfile', { nickname: $('#myNickname').value }); S.user = r.user; saveSession(); toast('ニックネームを保存しました'); }
     catch (e) { toast(e.message, true); }
   });
-  $('#checkAll').addEventListener('change', e => $$('#myTableBody .rowcheck').forEach(c => c.checked = e.target.checked));
+  // チェック：全選択・選択解除
+  $('#checkAll').addEventListener('change', e => setAllSelected(e.target.checked));
+  $('#selAllBtn').addEventListener('click', () => setAllSelected(true));
+  $('#selNoneBtn').addEventListener('click', () => setAllSelected(false));
   $('#myTableBody').addEventListener('change', async e => {
     const sel = e.target;
+    if (sel.classList.contains('rowcheck')) { toggleRowSelected(sel.closest('tr'), sel.checked); return; }
     if (!sel.classList.contains('vis-select')) return;
     const tr = sel.closest('tr'); const r = findRec(tr.dataset.id);
     const prev = sel.dataset.prev, next = sel.value;
     if (next === 'shared' && !(r.grantees || []).length) { sel.value = prev; openVis(r, true); return; }
-    if (next === 'public' && !confirm('会員登録していない人も含め、誰でもこの記録（写真・動画・位置）を見られるようになります。公開してよろしいですか？')) { sel.value = prev; return; }
+    if (next === 'public' && !confirm(PUBLIC_CONFIRM(1))) { sel.value = prev; return; }
     sel.disabled = true;
     try {
       await setVisibility(r, next, r.grantees || []);
@@ -1316,39 +1617,29 @@ function bind() {
     finally { sel.disabled = false; }
   });
   $('#myTableBody').addEventListener('click', e => {
-    const tr = e.target.closest('tr'); if (!tr) return;
+    const tr = e.target.closest('tr[data-id]'); if (!tr) return;
     const r = findRec(tr.dataset.id);
-    if (e.target.closest('[data-editvis]')) openVis(r);
-    if (e.target.closest('[data-showdetail]')) { closeModal('myPageModal'); openDetail(r.recordId); }
+    if (e.target.closest('[data-editvis]')) { openVis(r); return; }
+    if (e.target.closest('[data-showdetail]')) { closeModal('myPageModal'); openDetail(r.recordId); return; }
+    // 行のどこをタップしてもチェック切替（入力部品は除く）
+    if (e.target.closest('input,select,button,a,label')) return;
+    toggleRowSelected(tr, !S.mySel.has(tr.dataset.id));
   });
-  $('#bulkShareBtn').addEventListener('click', async () => {
-    const ids = selectedMyIds(); const gid = $('#bulkGroup').value;
-    if (!ids.length) { toast('記録を選択してください'); return; }
-    const g = S.groups.find(x => x.groupId === gid);
-    if (!g) { toast('公開するグループを選択してください'); return; }
-    loading(true, '一括公開中…');
-    try {
-      for (const id of ids) {
-        const r = findRec(id);
-        const merged = Array.from(new Set([...(r.grantees || []), ...g.members.map(m => m.userId)]));
-        await setVisibility(r, 'shared', merged);
-      }
-      renderMyTable(); applyFilter(); toast(`${ids.length}件を「${g.name}」に公開しました`);
-    } catch (e) { toast(e.message, true); } finally { loading(false); }
-  });
+  // チェックした記録の公開範囲を一括変更
   $('#bulkVisBtn').addEventListener('click', async () => {
     const ids = selectedMyIds();
     const vis = $('#bulkVis').value;
-    if (!ids.length) { toast('記録を選択してください'); return; }
-    if (vis === 'public' && !confirm(`選択した${ids.length}件を、会員登録していない人も含めて誰でも見られるようにします（写真・動画・位置も公開）。よろしいですか？`)) return;
-    loading(true, '一括変更中…');
+    if (!ids.length) { toast('記録をチェックしてください'); return; }
+    if (vis === 'shared') { openVisBulk(ids, 'shared'); return; }   // 公開相手を選ぶ画面へ
+    if (vis === 'public' && !confirm(PUBLIC_CONFIRM(ids.length))) return;
+    loading(true, `${ids.length}件を一括変更中…`);
     try {
-      for (const id of ids) { const r = findRec(id); await setVisibility(r, vis, r.grantees || []); }
-      renderMyTable(); applyFilter(); toast(`${ids.length}件を「${VIS[vis].label}」にしました`);
+      const r = await setVisibilityBulk(ids, vis, []);
+      renderMyTable(); applyFilter();
+      toast(`${r.updated}件を「${VIS[vis].label}」にしました` + (r.skipped ? `（${r.skipped}件は対象外）` : ''));
     } catch (e) { toast(e.message, true); } finally { loading(false); }
   });
-  // 選択記録からルート書き出し
-  $('.bulk-row').insertAdjacentHTML('beforeend', '<button class="btn small" id="bulkEspBtn">🎬 選択をルート書き出し</button>');
+  // チェックした記録からルート書き出し
   $('#bulkEspBtn').addEventListener('click', () => {
     const ids = selectedMyIds();
     if (!ids.length) { toast('記録を選択してください（2件以上でルートになります）'); return; }
