@@ -196,7 +196,7 @@ legend{font-weight:700;font-size:.88rem;padding:0 6px}
 .detail-grid dd{margin:0}
 .detail-media{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:12px 0}
 .detail-media .media-cell{aspect-ratio:4/3;cursor:pointer}
-.detail-text{white-space:pre-wrap;background:#f7f5ee;border-radius:10px;padding:10px;font-size:.9rem;line-height:1.7}
+.detail-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:#f7f5ee;border-radius:10px;padding:10px;font-size:.9rem;line-height:1.7}
 .detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .detail-head .rec-ico{width:52px;height:52px;font-size:1.7rem}
 
@@ -308,3 +308,6 @@ details summary{cursor:pointer;font-size:.85rem;font-weight:700;margin:.4em 0}
   .share-btns{grid-template-columns:1fr}
   .radio-cards{grid-template-columns:repeat(3,1fr)}
 }
+
+.ext-link{color:var(--blue);text-decoration:underline;word-break:break-all}
+.ext-link::after{content:' ↗';font-size:.8em}

@@ -70,6 +70,22 @@ const mediaCache = new Map();
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** テキスト中のURLをリンクに変換（それ以外はエスケープ） */
+function linkify(text) {
+  const s = String(text == null ? '' : text);
+  const re = /https?:\/\/[^\s<>"'「」（）()、。]+/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(s))) {
+    let url = m[0].replace(/[.,;:!?]+$/, '');
+    out += esc(s.slice(last, m.index));
+    let label = url;
+    try { label = decodeURI(url); } catch (e) { }
+    out += `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="ext-link">${esc(label)}</a>`;
+    last = m.index + url.length;
+    re.lastIndex = last;
+  }
+  return out + esc(s.slice(last));
+}
 function toast(msg, isErr) {
   const t = $('#toast');
   t.textContent = msg; t.classList.toggle('err', !!isErr); t.classList.add('show');
@@ -803,8 +819,8 @@ async function openDetail(id) {
       <dt>公開範囲</dt><dd>${visText}</dd>
       <dt>記録者</dt><dd>${esc(r.ownerName || '')}</dd>
     </dl>
-    ${r.description ? `<h4>状況説明</h4><div class="detail-text">${esc(r.description)}</div>` : ''}
-    ${r.aiSummary ? `<h4>AI解析</h4><div class="detail-text">${esc(r.aiSummary)}</div>` : ''}
+    ${r.description ? `<h4>状況説明</h4><div class="detail-text">${linkify(r.description)}</div>` : ''}
+    ${r.aiSummary ? `<h4>AI解析</h4><div class="detail-text">${linkify(r.aiSummary)}</div>` : ''}
     ${(r.media || []).length ? `<div class="detail-media" id="detailMedia">${r.media.map((m, i) =>
       `<div class="media-cell" data-mi="${i}">${/^video/.test(m.mimeType) ? '▶ 動画をタップで再生' : '読み込み中…'}</div>`).join('')}</div>` : ''}`;
   const foot = $('#detailFoot');
