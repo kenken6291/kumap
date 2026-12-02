@@ -255,15 +255,28 @@
     <div class="modal-body">
       <div class="tabs" id="importTabs">
         <button class="on" data-itab="photo">📷 写真・スクショ</button>
+        <button data-itab="search">🔎 ニュース探索</button>
         <button data-itab="url">🔗 WebニュースURL</button>
         <button data-itab="text">📝 記事テキスト</button>
       </div>
       <div class="ipane" id="ipane-photo">
         <p class="muted small">テレビのニュース画面、新聞、自治体のお知らせ、SNSの投稿などの写真を選んでください（4枚まで）。</p>
         <input type="file" id="importFile" accept="image/*" multiple class="hidden">
-        <div class="media-actions"><button type="button" class="btn small" id="importPickBtn">📷 撮影・写真を選ぶ</button></div>
+        <div class="media-actions"><button type="button" class="btn small" id="importPickBtn">📷 撮影・写真を選ぶ</button>
+          <button type="button" class="btn small accent" id="photoToSearchBtn">🔎 この写真のニュースを探す</button></div>
         <div class="media-grid" id="importGrid"></div>
         <label class="check small"><input type="checkbox" id="importAttach" checked>この写真を記録に添付する（最初の記録に添付）</label>
+      </div>
+      <div class="ipane hidden" id="ipane-search">
+        <p class="muted small">写真（📷タブで選んだもの）やキーワードを手がかりに、AIがGoogle検索で元のニュース記事を探します。見つかった記事から場所・日時を詳しく読み取って登録できます。</p>
+        <label>キーワード（任意）<input type="text" id="newsKeywords" maxlength="200" placeholder="例：長野 田んぼ サル50匹"></label>
+        <label>探す期間<select id="newsDays">
+          <option value="7">基準日から7日前まで</option>
+          <option value="30" selected>基準日から30日前まで</option>
+          <option value="90">基準日から90日前まで</option>
+          <option value="0">指定なし</option>
+        </select></label>
+        <label class="check small"><input type="checkbox" id="newsUsePhoto" checked>📷タブの写真も手がかりにする（<span id="newsPhotoCount">0</span>枚）</label>
       </div>
       <div class="ipane hidden" id="ipane-url">
         <label>ニュース記事のURL<input type="url" id="importUrl" placeholder="https://..."></label>
@@ -278,6 +291,7 @@
       </div>
       <p class="muted small">「きのう」「きょう」などの日付は基準日から計算します。</p>
       <button class="btn accent block" id="importRunBtn">✨ AIで読み取り・内容チェック</button>
+      <div id="newsResult" class="news-result hidden"></div>
 
       <div id="importResult" class="import-result hidden"></div>
     </div>

@@ -311,3 +311,23 @@ details summary{cursor:pointer;font-size:.85rem;font-weight:700;margin:.4em 0}
 
 .ext-link{color:var(--blue);text-decoration:underline;word-break:break-all}
 .ext-link::after{content:' ↗';font-size:.8em}
+
+/* ---------- ニュース探索 v1.3.0 ---------- */
+.news-result{margin-top:12px}
+.news-reading{background:#f1f8ff;border:1.5px dashed #74c0fc;border-radius:12px;padding:10px;font-size:.85rem;margin-bottom:10px}
+.news-reading .kw{display:inline-block;background:#fff;border:1px solid #a5d8ff;border-radius:999px;padding:0 8px;margin:2px 3px 0 0;font-size:.75rem}
+.news-card{display:flex;flex-direction:row;align-items:flex-start;gap:10px;font-weight:400;border:1.5px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:8px;background:#fff;cursor:pointer}
+.news-card.sel{border-color:#7c4dff;background:#f8f5ff}
+.news-card input{width:20px;height:20px;flex:none;margin-top:3px;accent-color:#7c4dff}
+.news-card .nbody{flex:1;min-width:0}
+.news-card .ntitle{font-weight:800;font-size:.92rem;line-height:1.4;word-break:break-word}
+.news-card .nmeta{font-size:.75rem;color:var(--muted);margin:2px 0 4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.news-card .nsum{font-size:.83rem;line-height:1.5}
+.news-card .nreason{font-size:.75rem;color:#5f3dc4;margin-top:3px}
+.news-card a{font-size:.78rem;word-break:break-all}
+.mtag{font-size:.7rem;font-weight:800;padding:1px 8px;border-radius:999px}
+.mtag.same{background:#d3f9d8;color:#2b8a3e}.mtag.related{background:#fff3bf;color:#8a6d00}.mtag.unknown{background:#eef1ec;color:#45604f}
+.vtag{font-size:.7rem;padding:1px 7px;border-radius:999px}
+.vtag.ok{background:#ebfbee;color:#2b8a3e}.vtag.ng{background:#ffe3e3;color:#c92a2a}.vtag.na{background:#f1f3f5;color:#666}
+.news-sub{font-weight:800;font-size:.85rem;margin:12px 0 6px}
+.news-actions{position:sticky;bottom:0;background:linear-gradient(transparent,#fff 30%);padding-top:10px}

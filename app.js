@@ -883,14 +883,21 @@ function openImport() {
 function switchImportTab(t) {
   Imp.tab = t;
   $$('#importTabs button').forEach(b => b.classList.toggle('on', b.dataset.itab === t));
-  ['photo', 'url', 'text'].forEach(k => $('#ipane-' + k).classList.toggle('hidden', k !== t));
+  ['photo', 'search', 'url', 'text'].forEach(k => $('#ipane-' + k).classList.toggle('hidden', k !== t));
+  $('#importRunBtn').textContent = t === 'search' ? '🔎 AIでニュースを探す（Google検索）' : '✨ AIで読み取り・内容チェック';
+  $('#newsResult').classList.toggle('hidden', t !== 'search' || !$('#newsResult').innerHTML);
+  updateNewsPhotoCount();
 }
+function donePhotos() { return Imp.photos.filter(m => m.status === 'done'); }
+function updateNewsPhotoCount() { const el = $('#newsPhotoCount'); if (el) el.textContent = donePhotos().length; }
 function renderImportPhotos() {
   $('#importGrid').innerHTML = Imp.photos.map((m, i) => {
     const st = m.status === 'uploading' ? '<div class="st">アップロード中…</div>' : m.status === 'error' ? '<div class="st">失敗</div>' : '';
     return `<div class="media-cell"><img src="${m.preview}" alt="">${st}<button type="button" class="rm" data-irm="${i}">×</button></div>`;
   }).join('');
   $('#importRunBtn').disabled = Imp.photos.some(m => m.status === 'uploading');
+  const ps = $('#photoToSearchBtn'); if (ps) ps.disabled = Imp.photos.some(m => m.status === 'uploading');
+  updateNewsPhotoCount();
 }
 async function addImportPhotos(files) {
   for (const file of files) {
@@ -939,15 +946,19 @@ function normalizeItem(x, baseDate) {
   it.notes = [];
   return it;
 }
-async function runImport() {
-  try { requireMember(); } catch (e) { toast(e.message, true); return; }
-  const payload = {
+function extractPayloadBase() {
+  return {
     keys: Settings.data.keys, model: resolveModel('analysis', 0).model,
     thinking: Settings.data.thinking === 'custom' ? 'mid' : Settings.data.thinking,
     baseDate: $('#importBaseDate').value || todayStr(), sourceLabel: $('#importSource').value.trim()
   };
+}
+async function runImport() {
+  if (Imp.tab === 'search') return runNewsSearch();
+  try { requireMember(); } catch (e) { toast(e.message, true); return; }
+  const payload = extractPayloadBase();
   if (Imp.tab === 'photo') {
-    payload.fileIds = Imp.photos.filter(m => m.status === 'done').map(m => m.fileId);
+    payload.fileIds = donePhotos().map(m => m.fileId);
     if (!payload.fileIds.length) { toast('写真を選んでください'); return; }
   } else if (Imp.tab === 'url') {
     payload.url = $('#importUrl').value.trim();
@@ -959,36 +970,145 @@ async function runImport() {
   loading(true, Imp.tab === 'url' ? '記事を取得してAIが読み取り中…' : 'AIが読み取り・内容チェック中…');
   try {
     const r = await api('aiExtract', payload);
-    updateKeyStatus(r);
-    Imp.result = r.result || {}; Imp.source = r.source || {}; Imp.source.tab = Imp.tab;
-    Imp.items = (Imp.result.items || []).map(x => normalizeItem(x, r.baseDate));
-    // 位置の特定（住所→座標）と重複チェック
-    for (let i = 0; i < Imp.items.length; i++) {
-      const it = Imp.items[i];
-      loading(true, `位置を確認中…（${i + 1}/${Imp.items.length}）`);
-      let g = await geocodeJP([it.prefecture, it.city, it.place].filter(Boolean).join(' '));
-      if (!g && it.place) { await sleep(1100); g = await geocodeJP([it.prefecture, it.city].filter(Boolean).join(' ')); if (g) it.notes.push({ t: '詳しい地点が見つからず、市区町村の中心で仮置き', c: '' }); }
-      if (g) { it.lat = g.lat; it.lng = g.lng; it.notes.push({ t: '位置を住所から特定：' + g.name.split(',').slice(0, 4).join(','), c: 'ok' }); }
-      else if (it.lat !== null) it.notes.push({ t: '位置はAIの推定座標です（要確認）', c: '' });
-      else it.notes.push({ t: '位置を特定できませんでした。「確認・編集して登録」で地点を指定してください', c: 'dup' });
-      if (it.lat !== null) {
-        const dups = S.records.filter(rec => rec.date === it.date && animalKey(rec) === animalKey(it) && distKm(rec, it) < 5);
-        dups.forEach(d => it.notes.push({ t: `重複の可能性：登録済み「${d.date} ${animalName(d)} ${placeText(d)}」`, c: 'dup', id: d.recordId }));
+    await processExtract(r, { tab: Imp.tab, usedPhotos: Imp.tab === 'photo' });
+  } catch (e) { toast(e.message, true); }
+  finally { loading(false); }
+}
+/** aiExtract の結果 → 位置特定・重複チェック → 候補表示 */
+async function processExtract(r, src) {
+  updateKeyStatus(r);
+  Imp.result = r.result || {}; Imp.source = Object.assign(r.source || {}, src);
+  Imp.items = (Imp.result.items || []).map(x => normalizeItem(x, r.baseDate));
+  for (let i = 0; i < Imp.items.length; i++) {
+    const it = Imp.items[i];
+    loading(true, `位置を確認中…（${i + 1}/${Imp.items.length}）`);
+    let g = await geocodeJP([it.prefecture, it.city, it.place].filter(Boolean).join(' '));
+    if (!g && it.place) { await sleep(1100); g = await geocodeJP([it.prefecture, it.city].filter(Boolean).join(' ')); if (g) it.notes.push({ t: '詳しい地点が見つからず、市区町村の中心で仮置き', c: '' }); }
+    if (g) { it.lat = g.lat; it.lng = g.lng; it.notes.push({ t: '位置を住所から特定：' + g.name.split(',').slice(0, 4).join(','), c: 'ok' }); }
+    else if (it.lat !== null) it.notes.push({ t: '位置はAIの推定座標です（要確認）', c: '' });
+    else it.notes.push({ t: '位置を特定できませんでした。「確認・編集して登録」で地点を指定してください', c: 'dup' });
+    if (it.lat !== null) {
+      const dups = S.records.filter(rec => rec.date === it.date && animalKey(rec) === animalKey(it) && distKm(rec, it) < 5);
+      dups.forEach(d => it.notes.push({ t: `重複の可能性：登録済み「${d.date} ${animalName(d)} ${placeText(d)}」`, c: 'dup', id: d.recordId }));
+      for (let j = 0; j < i; j++) {
+        const o = Imp.items[j];
+        if (o.lat !== null && o.date === it.date && animalKey(o) === animalKey(it) && distKm(o, it) < 5) it.notes.push({ t: `候補${j + 1}と同じ出来事の可能性があります`, c: '' });
       }
-      if (i < Imp.items.length - 1) await sleep(1100); // Nominatimの利用規約（1秒1件）
     }
-    renderImportResult();
+    if (i < Imp.items.length - 1) await sleep(1100); // Nominatimの利用規約（1秒1件）
+  }
+  renderImportResult();
+  $('#importResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* ---------------- ニュース探索（写真・キーワード → Google検索） ---------------- */
+const News = { articles: [], refs: [], reading: {}, queries: [], note: '', usedPhotos: false, sel: new Set() };
+const safeUrl = u => /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
+async function runNewsSearch() {
+  try { requireMember(); } catch (e) { toast(e.message, true); return; }
+  const fileIds = $('#newsUsePhoto').checked ? donePhotos().map(m => m.fileId) : [];
+  const keywords = $('#newsKeywords').value.trim();
+  if (!fileIds.length && !keywords) { toast('📷タブで写真を選ぶか、キーワードを入力してください'); return; }
+  const base = extractPayloadBase();
+  loading(true, (fileIds.length ? '写真を読み取り、' : '') + 'Google検索でニュースを探しています…（30秒〜1分ほど）');
+  try {
+    const r = await api('newsSearch', {
+      keys: base.keys, model: base.model, thinking: base.thinking, baseDate: base.baseDate,
+      days: Number($('#newsDays').value), keywords, fileIds
+    });
+    updateKeyStatus(r);
+    News.articles = r.articles || []; News.refs = r.references || [];
+    News.reading = r.photoReading || {}; News.queries = r.queries || []; News.note = r.note || '';
+    News.usedPhotos = fileIds.length > 0;
+    News.sel = new Set();
+    News.articles.forEach((a, i) => { if (a.url && a.match === 'same' && a.confidence >= 0.6 && a.verified !== false && News.sel.size < 3) News.sel.add('a' + i); });
+    if (!News.sel.size && News.articles[0] && News.articles[0].url && News.articles[0].verified !== false) News.sel.add('a0');
+    $('#importResult').classList.add('hidden');
+    renderNewsResult();
+  } catch (e) { toast(e.message, true); }
+  finally { loading(false); }
+}
+function renderNewsResult() {
+  const box = $('#newsResult');
+  box.classList.remove('hidden');
+  const rd = News.reading || {};
+  const kws = (rd.keywords || []).filter(Boolean);
+  let html = '';
+  if (News.usedPhotos || kws.length) {
+    html += `<div class="news-reading"><b>📷 写真から読み取った内容</b><br>
+      ${rd.text ? esc(rd.text) + '<br>' : ''}
+      ${[rd.broadcaster, rd.program].filter(Boolean).length ? `<span class="muted">媒体：${esc([rd.broadcaster, rd.program].filter(Boolean).join(' / '))}</span><br>` : ''}
+      ${kws.map(k => `<span class="kw">${esc(k)}</span>`).join('')}
+      ${News.queries.length ? `<div class="muted small" style="margin-top:4px">検索した語：${esc(News.queries.join('、'))}</div>` : ''}</div>`;
+  }
+  const card = (key, a, isRef) => {
+    const url = safeUrl(a.url);
+    const v = isRef ? '<span class="vtag ok">検索で参照</span>'
+      : a.verified === true ? '<span class="vtag ok">✔ 記事を確認</span>'
+      : a.verified === false ? '<span class="vtag ng">⚠ URL未確認</span>' : '<span class="vtag na">ⓘ 自動確認不可</span>';
+    const m = isRef ? '' : `<span class="mtag ${a.match}">${{ same: '同じ出来事', related: '関連ニュース', unknown: '一致不明' }[a.match]}</span>`;
+    const conf = isRef ? '' : `<span class="conf ${a.confidence >= 0.75 ? 'hi' : a.confidence >= 0.45 ? 'mid' : 'lo'}">一致度 ${Math.round(a.confidence * 100)}%</span>`;
+    return `<label class="news-card ${News.sel.has(key) ? 'sel' : ''}">
+      <input type="checkbox" data-nsel="${key}" ${News.sel.has(key) ? 'checked' : ''} ${url ? '' : 'disabled'}>
+      <div class="nbody">
+        <div class="ntitle">${esc(a.title || a.domain || '（タイトル不明）')}</div>
+        <div class="nmeta">${m}${conf}${v}<span>${esc([a.media || a.domain, a.date].filter(Boolean).join(' ・ '))}</span></div>
+        ${a.summary ? `<div class="nsum">${esc(a.summary)}</div>` : ''}
+        ${a.reason ? `<div class="nreason">判断の根拠：${esc(a.reason)}</div>` : ''}
+        ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">記事を開く ↗</a>` : '<span class="muted small">URL不明のため取り込みには使えません</span>'}
+      </div></label>`;
+  };
+  if (!News.articles.length && !News.refs.length) {
+    html += `<p class="empty">該当するニュースが見つかりませんでした。</p>${News.note ? `<p class="muted small">${esc(News.note)}</p>` : ''}
+      <p class="muted small">キーワード（地名・動物・頭数など）を足すか、期間を「指定なし」にして再検索してください。</p>`;
+    box.innerHTML = html; return;
+  }
+  if (News.articles.length) html += `<div class="news-sub">見つかったニュース（${News.articles.length}件）</div>` + News.articles.map((a, i) => card('a' + i, a, false)).join('');
+  if (News.refs.length) html += `<div class="news-sub">検索で参照したそのほかのページ</div>` + News.refs.map((a, i) => card('r' + i, a, true)).join('');
+  if (News.note) html += `<p class="muted small">ℹ ${esc(News.note)}</p>`;
+  html += `<div class="news-actions"><button class="btn accent block" id="newsExtractBtn">✨ 選んだ記事（${News.sel.size}件）から記録候補を作る</button>
+    <p class="muted small">記事を3件まで選べます。同じ出来事の記事を複数選ぶと、照らし合わせて1件にまとめます。</p></div>`;
+  box.innerHTML = html;
+}
+function toggleNewsSel(key, on) {
+  if (on && News.sel.size >= 3) { toast('選べる記事は3件までです'); renderNewsResult(); return; }
+  on ? News.sel.add(key) : News.sel.delete(key);
+  renderNewsResult();
+}
+function newsByKey(k) { return k[0] === 'a' ? News.articles[+k.slice(1)] : News.refs[+k.slice(1)]; }
+async function runNewsExtract() {
+  const picks = Array.from(News.sel).map(newsByKey).filter(a => a && safeUrl(a.url));
+  if (!picks.length) { toast('記事を選んでください'); return; }
+  const rd = News.reading || {};
+  const context = [
+    rd.text ? '写真の文字：' + rd.text + (rd.broadcaster ? `（${rd.broadcaster}${rd.program ? ' ' + rd.program : ''}）` : '') : '',
+    ...picks.map(a => `・${a.title || ''}（${[a.media || a.domain, a.date].filter(Boolean).join(' ')}）${a.summary || ''}${a.place ? ' 場所：' + a.place : ''}\n  URL: ${a.url}`)
+  ].filter(Boolean).join('\n');
+  const payload = Object.assign(extractPayloadBase(), {
+    urls: picks.map(a => a.url), context, mode: 'search',
+    fileIds: News.usedPhotos ? donePhotos().map(m => m.fileId) : []
+  });
+  if (!payload.sourceLabel) payload.sourceLabel = picks.map(a => a.media || a.domain).filter(Boolean).filter((x, i, arr) => arr.indexOf(x) === i).join('・');
+  loading(true, '選んだ記事を取得して、AIが場所・日時を読み取り中…');
+  try {
+    const r = await api('aiExtract', payload);
+    await processExtract(r, { tab: 'search', usedPhotos: News.usedPhotos, picks: picks.map(a => ({ url: a.url, title: a.title, media: a.media || a.domain })) });
   } catch (e) { toast(e.message, true); }
   finally { loading(false); }
 }
 function sourceLine() {
   const s = Imp.source || {};
+  if (s.tab === 'search') {
+    const list = (s.urls && s.urls.length ? s.urls.map(u => ({ url: u.url, title: u.title, media: u.siteName })) : (s.picks || []));
+    if (list.length) return '出典: ' + list.map(u => [u.media, u.title ? '「' + u.title + '」' : '', u.url].filter(Boolean).join(' ')).join('\n　　 ') +
+      (s.usedPhotos ? '\n（写真からニュース探索で特定）' : '');
+  }
   if (s.url) return '出典: ' + (s.label ? s.label + ' ' : '') + (s.title ? '「' + s.title + '」 ' : '') + s.url;
   return '出典: ' + (s.label || (s.tab === 'photo' ? '写真（ニュース画面等）' : '記事テキスト')) + `（基準日 ${$('#importBaseDate').value}）`;
 }
 function itemToRecord(it, idx) {
   const firstIdx = Imp.items.findIndex(x => !x.done);
-  const attach = Imp.source && Imp.source.tab === 'photo' && $('#importAttach').checked && idx === firstIdx;
+  const attach = Imp.source && Imp.source.usedPhotos && $('#importAttach').checked && idx === firstIdx;
   const desc = [it.description, it.injuries ? 'けが人：' + it.injuries : ''].filter(Boolean).join('\n') +
     '\n' + sourceLine() + '\n※AI取り込みをもとに登録。座標は概略です。';
   return {
@@ -1521,6 +1641,12 @@ function bind() {
   $('#importFile').addEventListener('change', e => { const fs = Array.from(e.target.files || []); e.target.value = ''; addImportPhotos(fs); });
   $('#importGrid').addEventListener('click', e => { const b = e.target.closest('[data-irm]'); if (b) { Imp.photos.splice(+b.dataset.irm, 1); renderImportPhotos(); } });
   $('#importRunBtn').addEventListener('click', runImport);
+  $('#photoToSearchBtn').addEventListener('click', () => {
+    if (!donePhotos().length) { toast('先に写真を選んでください'); return; }
+    switchImportTab('search'); $('#newsUsePhoto').checked = true; runNewsSearch();
+  });
+  $('#newsResult').addEventListener('change', e => { const c = e.target.closest('[data-nsel]'); if (c) toggleNewsSel(c.dataset.nsel, c.checked); });
+  $('#newsResult').addEventListener('click', e => { if (e.target.closest('#newsExtractBtn')) runNewsExtract(); });
   $('#importResult').addEventListener('click', async e => {
     const ed = e.target.closest('[data-iedit]');
     if (ed) { editImportItem(+ed.dataset.iedit); return; }

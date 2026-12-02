@@ -7,7 +7,7 @@
  *           実行ユーザー: 自分 / アクセスできるユーザー: 全員
  */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const APP_NAME = 'くまっぷ 野生動物出没・捕獲記録';
 const SESSION_DAYS = 14;
 const MAX_FAIL = 5;            // 連続失敗でロック
@@ -108,6 +108,7 @@ const ROUTES = {
   deleteGroup: deleteGroup_,
   gemini: gemini_,
   aiExtract: aiExtract_,
+  newsSearch: newsSearch_,
   tts: tts_
 };
 
@@ -866,6 +867,8 @@ const EXTRACT_SYSTEM = [
   '・場所は都道府県・市区町村・町名や施設名まで分けて書く。緯度経度は場所がかなり特定できる場合のみ概算を入れ、無理ならnull。',
   '・動物は「ツキノワグマ」「ヒグマ」「イノシシ」「シカ」「サル」「その他」のいずれか。単に「クマ」で北海道ならヒグマ、本州・四国ならツキノワグマとし warnings に記す。',
   '・description は記録用に事実を200字以内の平文でまとめる（けが人の有無・人数、状況、行政の呼びかけ等）。',
+  '・複数の資料（写真と記事、複数の記事）が同じ出来事を報じている場合は1件にまとめ、食い違いは記事を優先して warnings に書く。',
+  '・「Web検索で見つかった情報」は参考情報。記事本文で確認できない点は warnings に「検索要約のみで未確認」と書く。',
   '・資料が野生動物の出没・捕獲と無関係なら isWildlifeIncident=false、items は空配列。',
   '・内容チェックとして、各 item に confidence（0〜1）と warnings（不確かな点・矛盾・要確認点の配列）を付ける。全体の注意は checks に書く。'
 ].join('\n');
@@ -893,15 +896,39 @@ function aiExtract_(req) {
     source.kind = 'photo';
   });
   let docText = '';
-  if (req.url) {
-    const a = fetchArticle_(String(req.url).trim());
-    source = Object.assign(source, { kind: 'url', url: String(req.url).trim(), title: a.title, published: a.published, label: source.label || a.siteName });
-    docText = '【記事タイトル】' + a.title + '\n【公開日時】' + (a.published || '不明') + '\n【サイト】' + (a.siteName || '') + '\n【本文】\n' + a.text;
-    if (a.text.length < 80) throw new Error('記事本文を読み取れませんでした。本文をコピーして「テキスト」から取り込んでください');
-  } else if (req.text) {
-    docText = '【記事本文】\n' + String(req.text).slice(0, 25000);
+  const urls = (Array.isArray(req.urls) ? req.urls : (req.url ? [req.url] : []))
+    .map(x => String(x || '').trim()).filter(x => /^https?:\/\//i.test(x)).slice(0, 3);
+  const fetched = [], fetchErrors = [];
+  urls.forEach((url, i) => {
+    try {
+      const a = fetchArticle_(url);
+      if (a.text.length < 80) throw new Error('記事本文を読み取れませんでした');
+      fetched.push({ url, title: a.title, published: a.published, siteName: a.siteName });
+      docText += '\n\n===== 資料' + (i + 1) + ' =====\n【記事タイトル】' + a.title + '\n【公開日時】' + (a.published || '不明') +
+        '\n【サイト】' + (a.siteName || '') + '\n【URL】' + url + '\n【本文】\n' + a.text.slice(0, urls.length > 1 ? 12000 : 25000);
+    } catch (e) {
+      fetchErrors.push(url + ' → ' + String(e.message || e).replace(/。.*$/, ''));
+    }
+  });
+  if (fetched.length) {
+    const f0 = fetched[0];
+    source = Object.assign(source, { kind: 'url', url: f0.url, title: f0.title, published: f0.published, label: source.label || f0.siteName });
+  }
+  source.urls = fetched;
+  if (req.text) {
+    docText += '\n\n【記事本文】\n' + String(req.text).slice(0, 25000);
     source.kind = source.kind || 'text';
   }
+  if (req.context) {
+    docText += '\n\n【Web検索で見つかった情報（要約・参考）】\n' + String(req.context).slice(0, 6000);
+    source.kind = source.kind || 'search';
+  }
+  if (req.mode === 'search') source.kind = 'search';
+  // 単一URLで取得失敗、ほかに材料がない場合は従来どおりエラー
+  if (urls.length && !fetched.length && !parts.length && !req.text && !req.context) {
+    throw new Error('ページを取得できませんでした（' + fetchErrors.join(' / ') + '）。記事本文をコピーして「テキスト」から取り込んでください');
+  }
+  docText = docText.trim();
   if (!parts.length && !docText) throw new Error('写真・URL・テキストのいずれかを指定してください');
   parts.push({
     text: '基準日（報道日・撮影日）: ' + baseDate + '（日本時間）\n' +
@@ -926,8 +953,157 @@ function aiExtract_(req) {
   let data;
   try { data = JSON.parse(raw.replace(/^```json\s*|```\s*$/g, '')); }
   catch (e) { throw new Error('AIの応答を読み取れませんでした。もう一度お試しください'); }
+  if (fetchErrors.length) {
+    data.checks = (Array.isArray(data.checks) ? data.checks : []).concat(fetchErrors.map(x => '記事を取得できず検索要約で補完：' + x));
+  }
   log_(u.userId, 'aiExtract', source.kind + ' ' + (source.url || '') + ' items:' + ((data.items || []).length));
-  return { result: data, source, baseDate, model, keyPriority: r.keyPriority, keySource: r.keySource, fallbackErrors: r.fallbackErrors };
+  return { result: data, source, baseDate, fetchErrors, model, keyPriority: r.keyPriority, keySource: r.keySource, fallbackErrors: r.fallbackErrors };
+}
+
+/* ========== ニュース探索（写真・キーワード → Google検索で元記事を探す） ========== */
+const NEWS_SEARCH_SYSTEM = [
+  'あなたは野生動物（クマ・イノシシ・シカ・サル等）の出没ニュースを調べる調査員です。',
+  '写真（テレビのニュース画面・新聞・SNSのスクリーンショット等）やキーワードを手がかりに、Google検索で元になった報道記事を探します。',
+  '手順:',
+  '1. 写真があれば、テロップ・見出し・放送局ロゴ・番組名・時刻・地名・数字を正確に読み取る（読めない文字は推測しない）。',
+  '2. 読み取った語を組み合わせて、具体的な検索語で複数回検索する（例：「長野 田んぼ サル 50匹」「〇〇市 クマ 出没」）。',
+  '3. 基準日に近い報道を優先し、指定期間外のものは原則除外する。',
+  '4. 見つかった記事ごとに、写真・キーワードと同じ出来事か（same）、関連する別の出来事か（related）を判定する。',
+  '規則:',
+  '・URLは検索で実際に見つけたものだけを書く。URLを推測や組み立てで作らない。分からなければ空文字。',
+  '・summary は記事に書かれた事実だけ（日時・市町村や地区名・動物・頭数・けが人・行政の対応）を150字以内で書く。',
+  '・同じ記事を重複して挙げない。最大8件。',
+  '・出力は指定のJSONだけ。前置きやMarkdownは書かない。'
+].join('\n');
+
+const NEWS_SCHEMA_TEXT = '{"photoReading":{"text":"写真から読み取った文字","broadcaster":"放送局・媒体","program":"番組名","animal":"","place":"","keywords":[""]},' +
+  '"queries":["実際に使った検索語"],' +
+  '"articles":[{"title":"","url":"","media":"媒体名","date":"YYYY-MM-DD","summary":"","place":"都道府県・市町村・地区","animal":"","match":"same|related|unknown","confidence":0.8,"reason":"同じ出来事と判断した根拠"}],' +
+  '"note":"見つからなかった場合の説明・追加で確認すべき点"}';
+
+function parseLooseJson_(text) {
+  const t = String(text || '').replace(/```json|```/g, '');
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(t.slice(a, b + 1)); } catch (e) { return null; }
+}
+function hostOf_(url) { const m = /^https?:\/\/([^\/?#]+)/i.exec(String(url || '')); return m ? m[1].replace(/^www\./, '').toLowerCase() : ''; }
+function urlKey_(url) { return String(url || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase(); }
+function isPublicUrl_(url) {
+  return /^https?:\/\/[^\s]+$/i.test(url) && !/^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|\[)/i.test(url);
+}
+/** 複数URLをまとめて取得（1件の失敗で全体が止まらないようにする） */
+function fetchMany_(urls, opt) {
+  const reqs = urls.map(u => Object.assign({ url: u, muteHttpExceptions: true }, opt));
+  try { return UrlFetchApp.fetchAll(reqs); }
+  catch (e) {
+    return reqs.map(r => { try { return UrlFetchApp.fetch(r.url, r); } catch (err) { return null; } });
+  }
+}
+/** 検索の参照元（Googleのリダイレクト用URL）を実際の記事URLに変換 */
+function resolveRedirects_(uris) {
+  const idx = [], targets = [];
+  uris.forEach((u, i) => { if (/grounding-api-redirect|vertexaisearch\.cloud\.google\.com/.test(u)) { idx.push(i); targets.push(u); } });
+  const out = uris.slice();
+  if (!targets.length) return out;
+  const res = fetchMany_(targets, { followRedirects: false });
+  res.forEach((r, k) => {
+    if (!r) return;
+    const h = r.getHeaders() || {};
+    const loc = h.Location || h.location;
+    if (loc && /^https?:\/\//.test(loc)) out[idx[k]] = loc;
+  });
+  return out;
+}
+
+function newsSearch_(req) {
+  const u = authReady_(req);
+  const model = String(req.model || '').trim();
+  if (!/^[a-z0-9.\-]+$/i.test(model)) throw new Error('モデルIDが不正です');
+  const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.baseDate || '')) ? req.baseDate
+    : Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const days = Math.max(0, Math.min(365, Number(req.days) || 0));
+  const keywords = String(req.keywords || '').trim().slice(0, 300);
+  const parts = [];
+  (req.fileIds || []).slice(0, 4).forEach(id => {
+    const f = canAccessFile_(String(id), u.userId);
+    const b = f.getBlob();
+    if (!/^image\//.test(b.getContentType())) throw new Error('画像ファイルを指定してください');
+    if (b.getBytes().length > MAX_INLINE_BYTES) throw new Error('画像が大きすぎます');
+    parts.push({ inline_data: { mime_type: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) } });
+  });
+  const usedPhotos = parts.length;
+  if (!usedPhotos && !keywords) throw new Error('写真かキーワードを指定してください');
+  parts.push({
+    text: '基準日（撮影日・報道日）: ' + baseDate + '（日本時間）\n' +
+      '探す期間: ' + (days ? '基準日の' + days + '日前から基準日の翌日まで' : '指定なし（新しい順を優先）') + '\n' +
+      (keywords ? 'キーワード: ' + keywords + '\n' : '') +
+      (usedPhotos ? '添付写真: ' + usedPhotos + '枚（文字を読み取って検索の手がかりにしてください）\n' : '') +
+      'Google検索で該当する報道を探し、次のJSON形式だけで出力してください:\n' + NEWS_SCHEMA_TEXT
+  });
+  const body = {
+    systemInstruction: { parts: [{ text: NEWS_SEARCH_SYSTEM }] },
+    contents: [{ role: 'user', parts }],
+    tools: [{ google_search: {} }],
+    generationConfig: { temperature: 0.2 }
+  };
+  const tc = thinkingConfig_(model, req.thinking || 'mid');
+  if (tc) body.generationConfig.thinkingConfig = tc;
+  let r;
+  try { r = callGemini_(req, model, body); }
+  catch (e) {
+    if (tc && /thinking/i.test(e.message)) { delete body.generationConfig.thinkingConfig; r = callGemini_(req, model, body); }
+    else if (/google_search|tool|search/i.test(e.message)) throw new Error('選択中のモデルはGoogle検索に対応していない可能性があります。設定で「詳細な分析」などに切り替えてください（' + e.message.slice(0, 120) + '）');
+    else throw e;
+  }
+  const cand = (r.json.candidates || [])[0] || {};
+  const raw = cand.content && cand.content.parts ? cand.content.parts.filter(p => p.text && !p.thought).map(p => p.text).join('') : '';
+  const data = parseLooseJson_(raw) || { articles: [], note: raw ? raw.slice(0, 400) : 'AIの応答が空でした' };
+  const gm = cand.groundingMetadata || cand.grounding_metadata || {};
+
+  // 検索で実際に参照したページ（グラウンディング）
+  const chunks = (gm.groundingChunks || gm.grounding_chunks || []).map(c => c.web).filter(w => w && w.uri).slice(0, 12);
+  const resolved = resolveRedirects_(chunks.map(c => c.uri));
+  const refs = [];
+  chunks.forEach((c, i) => {
+    const url = resolved[i];
+    if (!/^https?:\/\//.test(url) || /grounding-api-redirect/.test(url)) return;
+    if (refs.some(x => urlKey_(x.url) === urlKey_(url))) return;
+    refs.push({ title: c.title || hostOf_(url), url, domain: hostOf_(url) });
+  });
+  const refKeys = refs.map(x => urlKey_(x.url));
+
+  // AIが挙げた記事を整形し、URLの実在を確認
+  const articles = (Array.isArray(data.articles) ? data.articles : []).filter(a => a && (a.title || a.url)).slice(0, 8).map(a => ({
+    title: String(a.title || '').slice(0, 200), url: String(a.url || '').trim(), media: String(a.media || '').slice(0, 60),
+    date: String(a.date || '').slice(0, 10), summary: String(a.summary || '').slice(0, 400), place: String(a.place || '').slice(0, 100),
+    animal: String(a.animal || '').slice(0, 30), match: ['same', 'related'].indexOf(a.match) >= 0 ? a.match : 'unknown',
+    confidence: Math.max(0, Math.min(1, Number(a.confidence) || 0)), reason: String(a.reason || '').slice(0, 200), verified: null
+  }));
+  const toCheck = [];
+  articles.forEach((a, i) => {
+    if (!isPublicUrl_(a.url)) { a.url = ''; a.verified = false; return; }
+    if (refKeys.indexOf(urlKey_(a.url)) >= 0) { a.verified = true; a.grounded = true; return; }
+    toCheck.push(i);
+  });
+  if (toCheck.length) {
+    const res = fetchMany_(toCheck.map(i => articles[i].url), {
+      followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; kumap/1.3; +https://kenken6291.github.io/kumap/)' }
+    });
+    res.forEach((x, k) => {
+      const a = articles[toCheck[k]];
+      if (!x) { a.verified = false; return; }
+      const code = x.getResponseCode();
+      a.verified = code < 400 ? true : (code === 404 || code === 410) ? false : null; // 403等はサイト側の拒否で確認不可
+    });
+  }
+  const refsExtra = refs.filter(x => !articles.some(a => a.url && urlKey_(a.url) === urlKey_(x.url)));
+  log_(u.userId, 'newsSearch', 'photos:' + usedPhotos + ' kw:' + keywords.slice(0, 40) + ' articles:' + articles.length + ' refs:' + refs.length);
+  return {
+    photoReading: data.photoReading || {}, queries: gm.webSearchQueries || data.queries || [],
+    articles, references: refsExtra, note: String(data.note || ''), baseDate, days, usedPhotos,
+    model, keyPriority: r.keyPriority, keySource: r.keySource, fallbackErrors: r.fallbackErrors
+  };
 }
 
 /** メタ発言・前置きを除去（フロントと同等のサーバー側二重フィルタ） */
